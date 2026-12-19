@@ -1,0 +1,61 @@
+[package]
+name = "finale"
+version = "0.2.0"
+edition = "2024"
+
+# Debug-build logging (src/logging.rs); compiled out of release builds.
+[dependencies.log]
+version = "0.4"
+features = ["release_max_level_off"]
+
+# The app and its installer (installer/) build into the same target folder.
+[workspace]
+members = [".", "installer"]
+
+[dependencies]
+# `glow` adds an OpenGL renderer, used as a fallback when wgpu cannot start.
+eframe = { version = "0.38.1", features = ["glow"] }
+egui = "0.38.1"
+
+# Audio output + decoding (mp3, flac, ogg/vorbis, wav, m4a/aac/alac, aiff).
+rodio = { version = "0.23", default-features = false, features = [
+    "playback", "flac", "mp3", "mp4", "vorbis", "wav", "symphonia-alac", "symphonia-aiff",
+] }
+# Tags, duration and embedded cover art.
+lofty = "0.26"
+# Native "add files / add folder" dialogs.
+rfd = "0.18"
+# Cover art, background pictures and animated GIF / WebP.
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "gif", "webp"] }
+walkdir = "3"
+# Remembering your music folders, likes and volume between runs.
+dirs = "7"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# Media keys and the Windows media overlay (zbus keeps Linux free of a libdbus dependency).
+souvlaki = { version = "0.9", default-features = false, features = ["use_zbus"] }
+# The window handle souvlaki needs on Windows.
+raw-window-handle = "0.6"
+# Downloading from links: fetching yt-dlp / ffmpeg and preview pictures.
+# rustls with the `ring` crypto backend builds without extra tools on Windows.
+ureq = { version = "3.6.0", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots", "gzip"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
+# Checking the downloaded tools against their published checksums.
+sha2 = "0.11.3"
+# Unpacking ffmpeg.
+zip = { version = "9.10.0", default-features = false, features = ["deflate"] }
+
+# Keep `cargo run` snappy: egui is slow at opt-level 0.
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 2
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true
+
+[build-dependencies]
+embed-resource = "3"

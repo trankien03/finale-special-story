@@ -1,0 +1,3 @@
+// Windows resources for finale.exe: the app icon shown in Explorer, on
+// shortcuts and on a pinned taskbar button. Drawn by examples/make_icon.rs.
+1 ICON "finale.ico"

@@ -1,0 +1,27 @@
+[package]
+name = "finale-setup"
+# Keep in step with the app's version in ../Cargo.toml.
+version = "0.2.0"
+edition = "2024"
+publish = false
+description = "Installer for Finale: Special Story"
+
+[dependencies]
+# A small window drawn with OpenGL (falls back to plain message boxes).
+eframe = { version = "0.38.1", default-features = false, features = ["glow", "default_fonts", "accesskit"] }
+egui = "0.38.1"
+image = { version = "0.25", default-features = false, features = ["png"] }
+# The app is packed inside the installer as a zip.
+zip = { version = "9.10.0", default-features = false, features = ["deflate"] }
+dirs = "7"
+rfd = "0.18"
+# Start menu / desktop shortcuts (.lnk files).
+mslnk = "0.1"
+
+[target.'cfg(windows)'.dependencies]
+# The "Installed apps" entry (per user, no admin needed).
+winreg = "0.56"
+
+[build-dependencies]
+zip = { version = "9.10.0", default-features = false, features = ["deflate"] }
+embed-resource = "3"

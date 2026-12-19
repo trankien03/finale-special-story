@@ -1,0 +1,53 @@
+# Keep in git: src/, assets/ (app icon), docs/ (README screenshots),
+# examples/, installer/, build.rs, Cargo.toml, Cargo.lock, README.md and this file.
+# Everything below is generated or personal.
+
+# Build output (cargo) and packaged betas
+/target/
+/dist/
+**/*.rs.bk
+*.pdb
+
+# Archives and programs (betas, downloaded yt-dlp / ffmpeg)
+*.zip
+*.7z
+*.rar
+*.exe
+*.dll
+
+# Music and video used for trying the app
+*.mp3
+*.m4a
+*.flac
+*.ogg
+*.opus
+*.wav
+*.aif
+*.aiff
+*.webm
+*.mp4
+
+# Test settings folders (FINALE_HOME) and scratch files
+finale-home/
+*.log
+*.tmp
+*.part
+
+# Editors and IDEs
+.vscode/
+.idea/
+*.iml
+*.swp
+*~
+
+# Operating system files
+Thumbs.db
+ehthumbs.db
+desktop.ini
+$RECYCLE.BIN/
+.DS_Store
+
+# Secrets and local-only settings
+.env
+.env.*
+.claude/settings.local.json
