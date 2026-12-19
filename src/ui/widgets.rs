@@ -234,10 +234,37 @@ pub fn paint_icon(p: &Painter, icon: Icon, c: Pos2, s: f32, color: Color32) {
     }
 }
 
+/// What an icon button does, for screen readers and accessibility tools.
+fn icon_label(icon: Icon) -> &'static str {
+    match icon {
+        Icon::Play => "Play",
+        Icon::Pause => "Pause",
+        Icon::Prev => "Previous",
+        Icon::Next => "Next",
+        Icon::Shuffle => "Shuffle",
+        Icon::Repeat | Icon::RepeatOne => "Repeat",
+        Icon::Volume | Icon::Mute => "Mute",
+        Icon::List => "Queue",
+        Icon::Home => "Home",
+        Icon::Search => "Search",
+        Icon::Library => "Library",
+        Icon::Heart | Icon::HeartFilled => "Like",
+        Icon::Plus => "Add",
+        Icon::Folder => "Folder",
+        Icon::Note => "Song",
+        Icon::Speaker => "Sound output",
+        Icon::Gear => "Settings",
+        Icon::Disc => "Now playing",
+        Icon::Moon => "Sleep timer",
+        Icon::Download => "Download",
+    }
+}
+
 /// Round-ish icon button. `active` tints it gold (toggles like shuffle).
 pub fn icon_button(ui: &mut Ui, icon: Icon, box_size: f32, icon_size: f32, active: bool) -> Response {
     let (rect, resp) = ui.allocate_exact_size(vec2(box_size, box_size), Sense::click());
     let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), active, icon_label(icon)));
     let color = if icon == Icon::HeartFilled {
         ACCENT()
     } else if active {
@@ -255,6 +282,7 @@ pub fn icon_button(ui: &mut Ui, icon: Icon, box_size: f32, icon_size: f32, activ
 pub fn play_button(ui: &mut Ui, playing: bool, d: f32) -> Response {
     let (rect, resp) = ui.allocate_exact_size(vec2(d, d), Sense::click());
     let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), if playing { "Pause" } else { "Play" }));
     let r = d * 0.5 * if resp.hovered() { 1.07 } else { 1.0 };
     ui.painter().circle_filled(rect.center(), r, TEXT());
     let icon = if playing { Icon::Pause } else { Icon::Play };

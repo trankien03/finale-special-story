@@ -151,6 +151,10 @@ impl FinaleApp {
             // Index / play indicator.
             let nc = pos2(rect.left() + 30.0, rect.center().y);
             if is_current && playing && !hovered {
+                // Keep the bars moving only while they're on screen.
+                if ui.is_rect_visible(rect) {
+                    ui.ctx().request_repaint_after(std::time::Duration::from_millis(80));
+                }
                 for k in 0..3 {
                     let ph = time * (5.0 + k as f32 * 1.7) + k as f32 * 1.3;
                     let h = 4.0 + 10.0 * (0.5 + 0.5 * ph.sin());

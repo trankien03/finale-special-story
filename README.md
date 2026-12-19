@@ -12,12 +12,20 @@ Until you add music, the app shows a demo library of made-up songs (they have no
 
 ## Install it (Windows)
 
-- **Installer:** run `finale-0.2.0-beta-setup-windows-x64.exe`. It installs for your Windows
-  account only (no admin password), to `%LOCALAPPDATA%\Programs\Finale Special Story` or a
-  folder you choose, and can add Start menu and desktop shortcuts. Running it again updates Finale.
-  To remove Finale: **Settings › Apps › Finale: Special Story › Uninstall**. Your settings and
+- **Installer:** run `finale-0.2.1-beta-setup-windows-x64.exe` and choose who it's for:
+  - **Just me:** no admin password; installs to `%LOCALAPPDATA%\Programs\Finale Special Story`
+    with shortcuts in your Start menu and on your desktop.
+  - **Everyone who uses this PC:** Windows asks for admin permission; installs to
+    `C:\Program Files\Finale Special Story` with shortcuts in everyone's Start menu and on the
+    shared desktop. Only that part runs as admin; your own settings are never touched by it.
+
+  You can pick another folder and turn the shortcuts off. Running the installer again updates
+  Finale. To remove it: **Settings › Apps › Finale: Special Story › Uninstall**. Your settings and
   playlists are kept unless you tick "Also delete my settings…"; music files are never deleted.
-- **Portable:** unzip `finale-0.2.0-beta-windows-x64.zip` anywhere and run `finale.exe`.
+- **Silent install** (for scripts): `finale-0.2.1-beta-setup-windows-x64.exe --silent` with
+  `--all-users` (from an admin prompt), `--dir <folder>`, `--no-desktop`, `--no-start-menu`.
+  Remove with `uninstall.exe --uninstall --silent` (add `--all-users` / `--remove-data`).
+- **Portable:** unzip `finale-0.2.1-beta-windows-x64.zip` anywhere and run `finale.exe`.
 
 The beta isn't signed, so Windows may show "Windows protected your PC" the first time: click
 **More info › Run anyway**.
@@ -125,7 +133,8 @@ Open **Settings** in the sidebar.
   100 %, also Ctrl + mouse wheel over it), and **Card** sets how solid the card behind the animation
   is: at 0 % only the animation, the song and the controls float. **Pop out** puts it on your desktop
   (see-through there on the DirectX 12 renderer), and it can stay above other windows. Press `N` or
-  the record button in the player bar to show or hide it.
+  the record button in the player bar to show or hide it. **Smoothness** sets its animation speed:
+  30 fps (default, easiest on the graphics card), 60 fps or your screen's full rate.
 - **Interface size** (75 to 150 %), **sleep timer** (15 to 90 minutes, or end of song),
   **start page** and **pick up where you left off**.
 
@@ -166,7 +175,7 @@ tag cache (and the download tools) are kept there instead.
 | File | Purpose |
 |---|---|
 | `src/main.rs` | Startup, with automatic renderer fallback |
-| `src/render.rs` | Renderer choice (DX12 / Vulkan / OpenGL), GPU ranking + tests |
+| `src/render.rs` | Renderer choice (DX12 / OpenGL / Vulkan), graphics card choice, see-through windows + tests |
 | `src/app.rs` | App state (`FinaleApp`): glue between library, scanner, player and audio; saving |
 | `src/audio.rs` | **Audio backend** (`rodio`): load, play/pause, seek, volume, track end. Tests play real files |
 | `src/player.rs` | Queue, shuffle, repeat, position (the state machine) + tests |
@@ -191,16 +200,41 @@ tag cache (and the download tools) are kept there instead.
 Run the tests with `cargo test`. They decode and play real audio files through the same code the
 app uses (no sound card needed), and read tags and cover art from generated files.
 
+## Graphics and GPU use
+
+Finale only redraws when something on screen changes: 4 times a second while a song plays (for
+the progress bar), 30 times a second while the Now playing animation runs (see **Smoothness**),
+and almost never when paused. The pop-out Now playing window draws on its own schedule, so its
+animation doesn't make the main window redraw too. Measured on a laptop with a 144 Hz monitor (release build, song
+playing):
+
+| | GPU before | GPU now |
+|---|---|---|
+| Playing | 14.9 % | 0.6 % |
+| Playing, Now playing pop-out open | 16.7 % | 1.2 % |
+| Paused | 0.1 % | 0.1 % |
+
+The defaults were picked by measuring:
+
+- **Renderer:** wgpu on DirectX 12, then OpenGL, then Vulkan (last because on some PCs it hangs
+  instead of failing, and a hang can't hand over to the next one).
+- **Graphics card:** the one that drives your main screen. On a laptop with two, using the other
+  card means copying every frame across (the integrated GPU measured 10.2 % against 4.4 % on the
+  discrete one that drives the monitor).
+- **See-through windows** (for the pop-out) cost a little extra, so they're only turned on when
+  the pop-out is in use. Turned on during a session, they take effect after a restart.
+
 ## If the window doesn't appear
 
-The app picks its graphics renderer automatically. On Windows it tries wgpu on
-DX12, then wgpu on Vulkan, then OpenGL; if one fails at startup it restarts itself
-on the next. Choosing the best real GPU (not software rendering) is automatic.
+The app picks its graphics renderer automatically (see above); if one fails at startup it
+restarts itself on the next.
 
-To force one for debugging (PowerShell):
+To choose yourself (PowerShell):
 
 ```
-$env:FINALE_RENDERER="dx12"; cargo run      # or: vulkan, glow
+$env:FINALE_RENDERER="dx12"; cargo run      # or: glow, vulkan
+$env:FINALE_GPU="low"; cargo run            # integrated GPU (or: high = discrete)
+$env:FINALE_TRANSPARENT="0"; cargo run      # no see-through windows
 ```
 
 If every renderer fails, the reason is printed in the console (use `cargo run`
@@ -225,6 +259,7 @@ without `--release`) and saved to `%TEMP%\finale-error.log`.
   - scans (with timing), saving, playlists, edits, every on-screen message and error;
   - downloads: look-ups, each job, the exact yt-dlp command and everything it prints, tool installs.
 
+  Every 10 seconds it also logs how often the app redrew and what asked for it.
   `FINALE_LOG=trace` adds every scanned file and download progress line; `FINALE_LOG=info` hides
   the details. Panics are written to the log too. Release builds log nothing (it's compiled out).
 - **Make a release:** `cargo build --release`, then `cargo build --release -p finale-setup`. The

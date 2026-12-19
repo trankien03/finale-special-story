@@ -10,7 +10,7 @@ use crate::theme::{BG, panel};
 
 /// What to draw for a cover: the generated art, or the album's own picture
 /// when it has one.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub struct Cover {
     pub hue: f32,
     pub motif: u8,

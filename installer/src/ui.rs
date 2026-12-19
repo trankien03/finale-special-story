@@ -9,7 +9,8 @@ use egui::{
     TextEdit, TextureHandle, Ui, Vec2, pos2, vec2,
 };
 
-use crate::install::{self, APP_NAME, Installed, Options, VERSION};
+use crate::elevate;
+use crate::install::{self, APP_NAME, Installed, Options, Scope, VERSION};
 
 // Colors from the app icon.
 const NIGHT: Color32 = Color32::from_rgb(0x15, 0x12, 0x2c);
@@ -25,7 +26,7 @@ const ERROR: Color32 = Color32::from_rgb(0xff, 0x8a, 0x9a);
 
 pub enum Mode {
     Install,
-    Uninstall { dir: PathBuf },
+    Uninstall { dir: PathBuf, scope: Scope },
 }
 
 enum Stage {
@@ -43,13 +44,19 @@ enum Msg {
 pub struct SetupApp {
     mode: Mode,
     stage: Stage,
-    existing: Option<Installed>,
+    /// Earlier installs: just for you, and for everyone.
+    existing_user: Option<Installed>,
+    existing_machine: Option<Installed>,
+    /// Who to install for.
+    scope: Scope,
     dir: String,
     desktop: bool,
     start_menu: bool,
     launch: bool,
     remove_data: bool,
     progress: f32,
+    /// Waiting on the admin part (no progress to show).
+    waiting: bool,
     status: String,
     rx: Option<Receiver<Msg>>,
     pick: Option<Receiver<Option<PathBuf>>>,
@@ -118,22 +125,27 @@ impl SetupApp {
             let size = [img.width() as usize, img.height() as usize];
             ctx.load_texture("icon", egui::ColorImage::from_rgba_unmultiplied(size, img.as_raw()), egui::TextureOptions::LINEAR)
         });
-        let existing = install::installed();
-        let dir = match (&mode, &existing) {
-            (Mode::Uninstall { dir }, _) => dir.clone(),
-            (Mode::Install, Some(e)) => e.dir.clone(),
-            (Mode::Install, None) => install::default_dir(),
+        let existing_user = install::installed(Scope::User);
+        let existing_machine = install::installed(Scope::Machine);
+        // Updating keeps the earlier choice; a first install is just for you.
+        let (scope, dir) = match (&mode, existing_user.as_ref().or(existing_machine.as_ref())) {
+            (Mode::Uninstall { dir, scope }, _) => (*scope, dir.clone()),
+            (Mode::Install, Some(e)) => (e.scope, e.dir.clone()),
+            (Mode::Install, None) => (Scope::User, Scope::User.default_dir()),
         };
         Self {
             mode,
             stage: Stage::Choose,
-            existing,
+            existing_user,
+            existing_machine,
+            scope,
             dir: dir.display().to_string(),
             desktop: true,
             start_menu: true,
             launch: true,
             remove_data: false,
             progress: 0.0,
+            waiting: false,
             status: String::new(),
             rx: None,
             pick: None,
@@ -146,8 +158,27 @@ impl SetupApp {
         let dir = PathBuf::from(self.dir.trim());
         let ctx = ctx.clone();
         match &self.mode {
+            Mode::Install if self.scope.needs_elevation() => {
+                // For everyone: a second, admin copy of setup does the work.
+                let mut args = vec!["--silent".to_owned(), "--all-users".to_owned(), "--dir".to_owned()];
+                args.push(dir.to_string_lossy().into_owned());
+                if !self.desktop {
+                    args.push("--no-desktop".to_owned());
+                }
+                if !self.start_menu {
+                    args.push("--no-start-menu".to_owned());
+                }
+                self.waiting = true;
+                std::thread::spawn(move || {
+                    let _ = tx.send(Msg::Progress(0.0, "Waiting for admin permission, then installing for everyone\u{2026}".to_owned()));
+                    ctx.request_repaint();
+                    let r = elevate::run_elevated_setup(args);
+                    let _ = tx.send(Msg::Done(r));
+                    ctx.request_repaint();
+                });
+            }
             Mode::Install => {
-                let opts = Options { dir, desktop: self.desktop, start_menu: self.start_menu };
+                let opts = Options { dir, desktop: self.desktop, start_menu: self.start_menu, scope: self.scope };
                 std::thread::spawn(move || {
                     let report = |p: f32, s: &str| {
                         let _ = tx.send(Msg::Progress(p, s.to_owned()));
@@ -158,11 +189,22 @@ impl SetupApp {
                     ctx.request_repaint();
                 });
             }
-            Mode::Uninstall { dir } => {
-                let (dir, remove_data) = (dir.clone(), self.remove_data);
+            Mode::Uninstall { dir, scope } => {
+                let (dir, scope, remove_data) = (dir.clone(), *scope, self.remove_data);
+                self.waiting = scope.needs_elevation();
                 std::thread::spawn(move || {
-                    let _ = tx.send(Msg::Progress(0.5, "Removing Finale\u{2026}".to_owned()));
-                    let r = install::uninstall(&dir, remove_data);
+                    let r = if scope.needs_elevation() {
+                        let _ = tx.send(Msg::Progress(0.0, "Waiting for admin permission, then removing Finale\u{2026}".to_owned()));
+                        ctx.request_repaint();
+                        let mut args = vec!["--silent".to_owned(), "--uninstall".to_owned(), "--all-users".to_owned()];
+                        args.extend(["--dir".to_owned(), dir.to_string_lossy().into_owned()]);
+                        elevate::run_elevated_setup(args)
+                    } else {
+                        let _ = tx.send(Msg::Progress(0.5, "Removing Finale\u{2026}".to_owned()));
+                        install::uninstall(&dir, scope)
+                    };
+                    // Your own settings: removed by you, never by the admin copy.
+                    let r = r.and_then(|()| if remove_data { install::remove_data() } else { Ok(()) });
                     let _ = tx.send(Msg::Done(r));
                     ctx.request_repaint();
                 });
@@ -183,6 +225,7 @@ impl SetupApp {
                         self.status = s;
                     }
                     Ok(Msg::Done(r)) => {
+                        self.waiting = false;
                         self.stage = match r {
                             Ok(()) => Stage::Done,
                             Err(e) => Stage::Failed(e),
@@ -243,13 +286,26 @@ impl SetupApp {
     fn body(&mut self, ui: &mut Ui, ctx: &egui::Context) {
         match (&self.mode, &self.stage) {
             (Mode::Install, Stage::Choose) => {
-                let title = match &self.existing {
+                let title = match self.existing() {
                     Some(e) => format!("Update Finale (installed: {})", e.version.as_deref().unwrap_or("older version")),
                     None => "Install Finale on this PC".to_owned(),
                 };
                 ui.label(RichText::new(title).size(19.0));
-                ui.label(muted("Installs for your Windows account only, so no admin password is needed."));
-                ui.add_space(6.0);
+                ui.add_space(2.0);
+                ui.label(muted("Install for"));
+                let before = self.scope;
+                ui.radio_value(&mut self.scope, Scope::User, "Just me  \u{2014}  no admin password needed");
+                ui.radio_value(&mut self.scope, Scope::Machine, "Everyone who uses this PC  \u{2014}  Windows asks for admin permission");
+                if self.scope != before {
+                    self.scope_changed(before);
+                }
+                if self.other_existing().is_some() {
+                    ui.label(muted(match self.scope {
+                        Scope::User => "Finale is also installed for everyone; this adds a second copy just for you.",
+                        Scope::Machine => "Finale is also installed just for you; you can remove that copy in Settings \u{203A} Apps.",
+                    }));
+                }
+                ui.add_space(4.0);
                 ui.label(muted("Install to"));
                 ui.horizontal(|ui| {
                     ui.add(
@@ -269,13 +325,20 @@ impl SetupApp {
                     }
                 });
                 ui.add_space(4.0);
-                ui.checkbox(&mut self.start_menu, "Add Finale to the Start menu");
-                ui.checkbox(&mut self.desktop, "Put a shortcut on the desktop");
+                let (menu, desktop) = match self.scope {
+                    Scope::User => ("Add Finale to the Start menu", "Put a shortcut on the desktop"),
+                    Scope::Machine => ("Add Finale to everyone's Start menu", "Put a shortcut on everyone's desktop"),
+                };
+                ui.checkbox(&mut self.start_menu, menu);
+                ui.checkbox(&mut self.desktop, desktop);
                 ui.checkbox(&mut self.launch, "Open Finale when setup is done");
             }
-            (Mode::Uninstall { dir }, Stage::Choose) => {
+            (Mode::Uninstall { dir, scope }, Stage::Choose) => {
                 ui.label(RichText::new("Remove Finale from this PC?").size(19.0));
                 ui.label(muted(format!("From {}", dir.display())));
+                if *scope == Scope::Machine {
+                    ui.label(muted("It's installed for everyone, so Windows asks for admin permission."));
+                }
                 ui.add_space(6.0);
                 ui.checkbox(&mut self.remove_data, "Also delete my settings, playlists, likes and download tools");
                 ui.label(muted("Your music files, including songs you downloaded, are never deleted."));
@@ -284,7 +347,13 @@ impl SetupApp {
                 let what = if matches!(self.mode, Mode::Install) { "Installing\u{2026}" } else { "Removing\u{2026}" };
                 ui.label(RichText::new(what).size(19.0));
                 ui.add_space(8.0);
-                ui.add(egui::ProgressBar::new(self.progress).desired_height(10.0).fill(MAGENTA).corner_radius(5));
+                ui.add(
+                    egui::ProgressBar::new(self.progress)
+                        .desired_height(10.0)
+                        .fill(MAGENTA)
+                        .corner_radius(5)
+                        .animate(self.waiting),
+                );
                 ui.label(muted(&self.status));
             }
             (Mode::Install, Stage::Done) => {
@@ -324,7 +393,7 @@ impl SetupApp {
             let close = |ctx: &egui::Context| ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             match (&self.mode, &self.stage) {
                 (Mode::Install, Stage::Choose) => {
-                    let label = if self.existing.is_some() { "Update" } else { "Install" };
+                    let label = if self.existing().is_some() { "Update" } else { "Install" };
                     if pill(ui, label, true, !self.dir.trim().is_empty()) {
                         self.start(ctx);
                     }
@@ -366,6 +435,42 @@ impl SetupApp {
                 }
             }
         });
+    }
+}
+
+impl SetupApp {
+    /// The earlier install for the chosen scope.
+    fn existing(&self) -> Option<&Installed> {
+        match self.scope {
+            Scope::User => self.existing_user.as_ref(),
+            Scope::Machine => self.existing_machine.as_ref(),
+        }
+    }
+
+    /// The earlier install for the other scope.
+    fn other_existing(&self) -> Option<&Installed> {
+        match self.scope {
+            Scope::User => self.existing_machine.as_ref(),
+            Scope::Machine => self.existing_user.as_ref(),
+        }
+    }
+
+    /// Switched between "just me" and "everyone": follow with the folder,
+    /// unless you chose one yourself.
+    fn scope_changed(&mut self, before: Scope) {
+        let was_default = PathBuf::from(self.dir.trim()) == before.default_dir()
+            || self.existing_for(before).is_some_and(|e| PathBuf::from(self.dir.trim()) == e.dir);
+        if was_default {
+            let dir = self.existing().map(|e| e.dir.clone()).unwrap_or_else(|| self.scope.default_dir());
+            self.dir = dir.display().to_string();
+        }
+    }
+
+    fn existing_for(&self, scope: Scope) -> Option<&Installed> {
+        match scope {
+            Scope::User => self.existing_user.as_ref(),
+            Scope::Machine => self.existing_machine.as_ref(),
+        }
     }
 }
 

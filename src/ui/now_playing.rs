@@ -8,12 +8,13 @@
 //! the whole display and its card can be made see-through.
 
 use std::f32::consts::{PI, TAU};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
 
 use egui::{
-    Align, Align2, Color32, CornerRadius, CursorIcon, FontId, Frame, Galley, Id, Layout, Mesh, Painter,
-    PointerButton, Pos2, Rect, ResizeDirection, Sense, Shadow, Shape, Slider, Stroke, StrokeKind, Ui, UiBuilder,
-    Vec2, ViewportBuilder, ViewportCommand, ViewportId, WindowLevel,
+    Align, Align2, Color32, CornerRadius, CursorIcon, FontId, Frame, Galley, Id, Key, Layout, Mesh, Modifiers,
+    Painter, PointerButton, Pos2, Rect, ResizeDirection, Sense, Shadow, Shape, Slider, Stroke, StrokeKind, Ui,
+    UiBuilder, Vec2, ViewportBuilder, ViewportCommand, ViewportId, WindowLevel,
     ecolor::Hsva,
     epaint::{RectShape, Vertex},
     pos2,
@@ -22,10 +23,11 @@ use egui::{
 };
 
 use super::widgets::{icon_button, play_button, seek_bar, truncated, Icon};
-use crate::app::{FinaleApp, View};
+use crate::anim;
+use crate::app::{FinaleApp, SHORTCUTS, View};
 use crate::art::{self, Cover};
 use crate::data::fmt_time;
-use crate::state::{Animation, Effects};
+use crate::state::{Animation, Effects, NowPlayingSettings};
 use crate::theme::*;
 
 /// Height of the song info and controls under the animation.
@@ -61,6 +63,19 @@ impl NpClicks {
         self.choose_gif |= o.choose_gif;
         self.changed |= o.changed;
     }
+
+    fn any(&self) -> bool {
+        self.close || self.toggle_popout || self.toggle_pin || self.open_settings || self.choose_gif || self.changed
+    }
+}
+
+/// Playback buttons pressed on the card.
+#[derive(Clone, Copy, Debug)]
+enum PlayerCmd {
+    Prev,
+    Toggle,
+    Next,
+    Seek(f32),
 }
 
 /// The small round buttons that show while the pointer is over the display.
@@ -73,100 +88,123 @@ enum Btn {
     More,
 }
 
-impl FinaleApp {
-    pub fn now_playing_display(&mut self, root: &mut Ui) {
-        if !self.np.open || !self.np.popout {
-            // The pop-out opens with the latest size and place next time.
-            self.np_window_start = None;
-        }
-        if !self.np.open {
-            return;
-        }
-        let ctx = root.ctx().clone();
+/// The pop-out window.
+const POPOUT: &str = "finale_now_playing";
 
-        if self.np.popout {
-            let (size, pos) = *self.np_window_start.get_or_insert((self.np.size, self.np.window_pos));
-            let level = if self.np.on_top { WindowLevel::AlwaysOnTop } else { WindowLevel::Normal };
-            let mut builder = ViewportBuilder::default()
-                .with_title("Now playing \u{00B7} Finale")
-                .with_inner_size(size)
-                .with_min_inner_size(MIN_SIZE)
-                .with_decorations(false)
-                .with_transparent(crate::render::transparent_windows())
-                .with_resizable(true)
-                .with_window_level(level);
-            if let Some(p) = pos {
-                builder = builder.with_position(p);
-            }
-            ctx.show_viewport_immediate(ViewportId::from_hash_of("finale_now_playing"), builder, |ui, _class| {
-                let full = ui.ctx().content_rect();
-                if crate::render::transparent_windows() {
-                    crate::winfix::clear_popout_backing(self.main_window);
-                }
-                let clicks = self.np_card(ui, full, true);
-                // Space, arrows and the other shortcuts work here too.
-                self.shortcuts(ui.ctx());
-                let (close, inner, outer) =
-                    ui.ctx().input(|i| (i.viewport().close_requested(), i.viewport().inner_rect, i.viewport().outer_rect));
-                if let Some(r) = inner {
-                    self.remember_np_size(r.size());
-                }
-                if let Some(r) = outer {
-                    self.remember_np_pos(r.min);
-                }
-                // Closing the window (Alt+F4) puts the display back inside the app.
-                if close {
-                    self.np.popout = false;
-                    self.mark_dirty();
-                }
-                self.np_clicks(ui.ctx(), clicks);
-            });
-        } else {
-            // First shown at the right, above the player bar.
-            let screen = ctx.content_rect();
-            let default_pos = pos2(
-                (screen.right() - self.np.size[0] - 48.0).max(screen.left()),
-                (screen.bottom() - 96.0 - self.np.size[1] - 48.0).max(screen.top() + 8.0),
-            );
-            let shade = (self.np.background * self.np.opacity).clamp(0.0, 1.0);
-            let frame = Frame::NONE.corner_radius(CornerRadius::same(RADIUS)).shadow(Shadow {
-                offset: [0, 10],
-                blur: 28,
-                spread: 0,
-                color: Color32::from_black_alpha((90.0 * shade) as u8),
-            });
-            let resp = egui::Window::new("Now playing")
-                .id(Id::unique("finale_now_playing_window"))
-                .title_bar(false)
-                .collapsible(false)
-                .resizable(true)
-                .default_size(self.np.size)
-                .default_pos(default_pos)
-                .min_size(vec2(MIN_SIZE[0], MIN_SIZE[1]))
-                .frame(frame)
-                .show(&ctx, |ui| {
-                    let full = ui.available_rect_before_wrap();
-                    ui.set_min_size(full.size());
-                    self.np_card(ui, full, false)
-                });
-            if let Some(r) = resp {
-                self.remember_np_size(r.response.rect.size());
-                if let Some(clicks) = r.inner {
-                    self.np_clicks(&ctx, clicks);
-                }
-            }
+fn popout_id() -> ViewportId {
+    ViewportId::from_hash_of(POPOUT)
+}
+
+/// Everything the Now playing card shows, and what was done on it.
+///
+/// Shared with the pop-out window, which draws on its own schedule: its
+/// animation runs at 30 fps while the main window only redraws when
+/// something in it changes (before, the whole main window redrew with it).
+/// The app copies the song and settings in, and takes clicks, playback
+/// buttons, shortcut keys and window moves out.
+pub struct NpModel {
+    // ---- From the app ----
+    pub np: NowPlayingSettings,
+    title: String,
+    artist: String,
+    cover: Option<Cover>,
+    playing: bool,
+    /// Song position when the app last looked, and when that was (the
+    /// pop-out moves it on by itself in between).
+    elapsed: f32,
+    synced: Instant,
+    duration: f32,
+    /// Your GIF, once decoded.
+    pub anim: Option<anim::Animation>,
+    main_window: isize,
+
+    // ---- Animation state, moved on by whichever window draws the card ----
+    clock: f64,
+    energy: f32,
+    last_draw: Instant,
+
+    // ---- For the app ----
+    clicks: NpClicks,
+    player: Vec<PlayerCmd>,
+    keys: Vec<(Modifiers, Key)>,
+    size: Option<[f32; 2]>,
+    pos: Option<[f32; 2]>,
+}
+
+impl Default for NpModel {
+    fn default() -> Self {
+        Self {
+            np: NowPlayingSettings::default(),
+            title: String::new(),
+            artist: String::new(),
+            cover: None,
+            playing: false,
+            elapsed: 0.0,
+            synced: Instant::now(),
+            duration: 0.0,
+            anim: None,
+            main_window: 0,
+            clock: 0.0,
+            energy: 0.0,
+            last_draw: Instant::now(),
+            clicks: NpClicks::default(),
+            player: Vec::new(),
+            keys: Vec::new(),
+            size: None,
+            pos: None,
+        }
+    }
+}
+
+pub type SharedNp = Arc<Mutex<NpModel>>;
+
+pub fn lock(m: &SharedNp) -> MutexGuard<'_, NpModel> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+impl NpModel {
+    /// The animation is (still) moving.
+    pub fn animating(&self) -> bool {
+        self.playing || self.np.animate_when_paused || self.energy > 0.002
+    }
+
+    /// Time between animation frames (zero: every screen refresh).
+    pub fn frame(&self) -> Duration {
+        if self.np.fps == 0 { Duration::ZERO } else { Duration::from_secs_f32(1.0 / self.np.fps.clamp(10, 240) as f32) }
+    }
+
+    /// Something for the app to do.
+    fn has_news(&self) -> bool {
+        self.clicks.any() || !self.player.is_empty() || !self.keys.is_empty() || self.size.is_some() || self.pos.is_some()
+    }
+
+    /// The song position, moved on since the app last looked.
+    fn shown_elapsed(&self) -> f32 {
+        let since = if self.playing { self.synced.elapsed().as_secs_f32().min(2.0) } else { 0.0 };
+        (self.elapsed + since).min(self.duration.max(self.elapsed))
+    }
+
+    /// Move the animation on by the real time since it was last drawn.
+    fn tick(&mut self) {
+        let now = Instant::now();
+        let dt = now.duration_since(self.last_draw).as_secs_f32().min(0.1);
+        self.last_draw = now;
+        let target = if self.playing || self.np.animate_when_paused { 1.0 } else { 0.0 };
+        self.energy += (target - self.energy) * (dt * 4.0).min(1.0);
+        if target > 0.0 {
+            self.clock += dt as f64;
         }
     }
 
-    fn remember_np_size(&mut self, size: Vec2) {
+    fn remember_size(&mut self, size: Vec2) {
         let s = [size.x.round(), size.y.round()];
         if (s[0] - self.np.size[0]).abs() >= 1.0 || (s[1] - self.np.size[1]).abs() >= 1.0 {
             self.np.size = s;
-            self.mark_dirty();
+            self.size = Some(s);
         }
     }
 
-    fn remember_np_pos(&mut self, pos: Pos2) {
+    fn remember_pos(&mut self, pos: Pos2) {
         let p = [pos.x.round(), pos.y.round()];
         let moved = match self.np.window_pos {
             Some(old) => (p[0] - old[0]).abs() >= 1.0 || (p[1] - old[1]).abs() >= 1.0,
@@ -174,35 +212,54 @@ impl FinaleApp {
         };
         if moved {
             self.np.window_pos = Some(p);
-            self.mark_dirty();
+            self.pos = Some(p);
         }
     }
 
-    fn np_clicks(&mut self, ctx: &egui::Context, c: NpClicks) {
-        if c.close {
-            self.np.open = false;
+    /// The pop-out window's own frame: draw, pass on keys and moves, and
+    /// ask for the next frame only while something moves.
+    fn draw_popout(&mut self, ui: &mut Ui) {
+        let ctx = ui.ctx().clone();
+        let full = ctx.content_rect();
+        if crate::render::transparent_windows() {
+            crate::winfix::clear_popout_backing(self.main_window);
         }
-        if c.toggle_popout {
-            self.np.popout = !self.np.popout;
+        self.card(ui, full, true);
+        // Space, arrows and the other shortcuts work here too.
+        if !ctx.egui_wants_keyboard_input() {
+            let keys: Vec<(Modifiers, Key)> =
+                ctx.input_mut(|i| SHORTCUTS.iter().copied().filter(|&(m, k)| i.consume_key(m, k)).collect());
+            self.keys.extend(keys);
         }
-        if c.toggle_pin {
-            self.np.on_top = !self.np.on_top;
+        let (close, inner, outer) =
+            ctx.input(|i| (i.viewport().close_requested(), i.viewport().inner_rect, i.viewport().outer_rect));
+        if let Some(r) = inner {
+            self.remember_size(r.size());
         }
-        if c.open_settings {
-            self.view = View::Settings;
-            ctx.send_viewport_cmd_to(ViewportId::ROOT, ViewportCommand::Focus);
+        if let Some(r) = outer {
+            self.remember_pos(r.min);
         }
-        if c.choose_gif {
-            self.choose_gif();
+        // Closing the window (Alt+F4) puts the display back inside the app.
+        if close {
+            self.clicks.toggle_popout = true;
         }
-        if c.close || c.toggle_popout || c.toggle_pin || c.changed {
-            self.mark_dirty();
+        if self.has_news() {
+            ctx.request_repaint_of(ViewportId::ROOT);
+        }
+        if self.animating() {
+            let f = self.frame();
+            if f.is_zero() {
+                ctx.request_repaint();
+            } else {
+                ctx.request_repaint_after(f);
+            }
         }
     }
 
     /// The whole display inside `full`: card, tag, animation, effects, song
     /// info, and the buttons that show on hover.
-    fn np_card(&mut self, ui: &mut Ui, full: Rect, popout: bool) -> NpClicks {
+    fn card(&mut self, ui: &mut Ui, full: Rect, popout: bool) {
+        self.tick();
         let mut clicks = NpClicks::default();
         let ctx = ui.ctx().clone();
         let id = Id::unique("finale_np_card").with(popout);
@@ -219,7 +276,7 @@ impl FinaleApp {
             resize_edges(ui, full, id);
         }
         let mut menu = NpClicks::default();
-        bg.context_menu(|ui| menu = self.np_menu(ui, popout));
+        bg.context_menu(|ui| menu = self.menu(ui, popout));
         clicks.merge(menu);
 
         let hovered = ui.rect_contains_pointer(full) || bg.context_menu_opened();
@@ -234,7 +291,7 @@ impl FinaleApp {
         }
 
         let p = ui.painter().with_clip_rect(full);
-        let t = self.np_clock as f32;
+        let t = self.clock as f32;
         let card_alpha = self.np.background.clamp(0.0, 1.0);
         if popout && !crate::render::transparent_windows() {
             // This graphics path can't show the desktop: fade into the theme instead.
@@ -245,21 +302,20 @@ impl FinaleApp {
 
         // ---- Tag, animation, effects ------------------------------------------------
         let inner = full.shrink(PAD);
-        paint_tag(&p, inner.min, self.player.playing, t, self.np_energy);
+        paint_tag(&p, inner.min, self.playing, t, self.energy);
         let info_h = if self.np.show_info { INFO_H } else { 0.0 };
         let anim_rect = Rect::from_min_max(
             pos2(inner.left(), inner.top() + TAG_H),
             pos2(inner.right(), (inner.bottom() - info_h).max(inner.top() + TAG_H + 40.0)),
         );
-        let cover = self.player.current().map(|id| self.lib.track_cover(id));
-        self.paint_animation(&p, anim_rect, cover);
-        let fx = 0.35 + 0.65 * self.np_energy;
+        self.paint_animation(&p, anim_rect);
+        let fx = 0.35 + 0.65 * self.energy;
         paint_effects(&p.with_clip_rect(full.shrink(3.0)), full.shrink(6.0), anim_rect, self.np.effects, t, fx);
 
         // ---- Song info and controls -------------------------------------------------
         if self.np.show_info {
             let info = Rect::from_min_max(pos2(inner.left(), inner.bottom() - info_h + 6.0), inner.max);
-            self.np_info(ui, info, card_alpha);
+            self.info(ui, info, card_alpha);
         }
 
         // ---- Buttons that show on hover ---------------------------------------------
@@ -287,7 +343,7 @@ impl FinaleApp {
             paint_hover_button(ui, &more, more_rect, show, Btn::More, false);
             let more = more.on_hover_cursor(CursorIcon::PointingHand).on_hover_text("Options");
             let mut menu = NpClicks::default();
-            egui::Popup::menu(&more).show(|ui| menu = self.np_menu(ui, popout));
+            egui::Popup::menu(&more).show(|ui| menu = self.menu(ui, popout));
             clicks.merge(menu);
 
             if popout {
@@ -299,11 +355,11 @@ impl FinaleApp {
                 }
             }
         }
-        clicks
+        self.clicks.merge(clicks);
     }
 
     /// Right-click menu (and the ⋯ button): quick settings.
-    fn np_menu(&mut self, ui: &mut Ui, popout: bool) -> NpClicks {
+    fn menu(&mut self, ui: &mut Ui, popout: bool) -> NpClicks {
         let mut c = NpClicks::default();
         ui.set_min_width(210.0);
         ui.label(egui::RichText::new("Animation").small().color(MUTED()));
@@ -368,12 +424,8 @@ impl FinaleApp {
         c
     }
 
-    fn np_info(&mut self, ui: &mut Ui, info: Rect, card_alpha: f32) {
+    fn info(&mut self, ui: &mut Ui, info: Rect, card_alpha: f32) {
         let p = ui.painter().clone();
-        let (title, artist) = match self.player.current() {
-            Some(id) => (self.lib.tracks[id].title.clone(), self.lib.tracks[id].artist.clone()),
-            None => ("Nothing playing".to_owned(), String::new()),
-        };
         let w = info.width();
         // An outline like anime subtitles: readable on any picture or desktop.
         let outline = BG().gamma_multiply(0.35 + 0.55 * (1.0 - card_alpha));
@@ -381,10 +433,11 @@ impl FinaleApp {
             let g = truncated(&p, s, FontId::proportional(size), color, w - 4.0);
             outlined(&p, pos2(info.center().x - g.size().x * 0.5, y), g, color, outline, bold);
         };
-        center_text(info.top(), &title, 16.0, TEXT(), true);
-        center_text(info.top() + 22.0, &artist, 12.5, mix(GOLD(), TEXT(), 0.25), false);
+        center_text(info.top(), &self.title, 16.0, TEXT(), true);
+        center_text(info.top() + 22.0, &self.artist, 12.5, mix(GOLD(), TEXT(), 0.25), false);
 
-        let dur = self.current_duration();
+        let dur = self.duration;
+        let elapsed = self.shown_elapsed();
         let mut seek_to = None;
         let bar = Rect::from_min_size(pos2(info.left(), info.top() + 44.0), vec2(w, 18.0));
         let tw = 34.0;
@@ -393,15 +446,17 @@ impl FinaleApp {
             let r = align.anchor_size(pos2(x, bar.center().y), g.size());
             outlined(&p, r.min, g, MUTED(), outline, false);
         };
-        small(bar.left() + tw * 0.5, Align2::CENTER_CENTER, fmt_time(self.player.elapsed));
+        small(bar.left() + tw * 0.5, Align2::CENTER_CENTER, fmt_time(elapsed));
         small(bar.right() - tw * 0.5, Align2::CENTER_CENTER, fmt_time(dur));
         let seek_rect = Rect::from_min_max(pos2(bar.left() + tw + 6.0, bar.top()), pos2(bar.right() - tw - 6.0, bar.bottom()));
         ui.scope_builder(UiBuilder::new().max_rect(seek_rect).layout(Layout::left_to_right(Align::Center)), |ui| {
-            let frac = if dur > 0.0 { self.player.elapsed / dur } else { 0.0 };
+            let frac = if dur > 0.0 { elapsed / dur } else { 0.0 };
             seek_to = seek_bar(ui, frac, seek_rect.width().max(40.0));
         });
         if let Some(f) = seek_to {
-            self.player.seek(f * dur);
+            self.elapsed = f * dur;
+            self.synced = Instant::now();
+            self.player.push(PlayerCmd::Seek(f * dur));
         }
 
         let controls_w = 32.0 + 40.0 + 32.0 + 2.0 * 12.0;
@@ -409,29 +464,31 @@ impl FinaleApp {
         ui.scope_builder(UiBuilder::new().max_rect(row).layout(Layout::left_to_right(Align::Center)), |ui| {
             ui.spacing_mut().item_spacing.x = 12.0;
             if icon_button(ui, Icon::Prev, 32.0, 16.0, false).clicked() {
-                self.player.prev();
+                self.player.push(PlayerCmd::Prev);
             }
-            if play_button(ui, self.player.playing, 40.0).clicked() {
-                self.player.toggle();
+            if play_button(ui, self.playing, 40.0).clicked() {
+                // Show the change at once; the app confirms it next frame.
+                self.playing = !self.playing;
+                self.player.push(PlayerCmd::Toggle);
             }
             if icon_button(ui, Icon::Next, 32.0, 16.0, false).clicked() {
-                self.player.next();
+                self.player.push(PlayerCmd::Next);
             }
         });
     }
 
-    fn paint_animation(&self, p: &Painter, rect: Rect, cover: Option<Cover>) {
-        let t = self.np_clock as f32;
-        let energy = self.np_energy;
-        let cover = cover.unwrap_or(Cover::generated(0.95, 3));
+    fn paint_animation(&self, p: &Painter, rect: Rect) {
+        let t = self.clock as f32;
+        let energy = self.energy;
+        let cover = self.cover.unwrap_or(Cover::generated(0.95, 3));
         let p = p.with_clip_rect(rect.expand(4.0));
         match self.np.animation {
             Animation::Vinyl => paint_vinyl(&p, rect, cover, t, energy),
             Animation::Bars => paint_bars(&p, rect, t, energy),
             Animation::Cover => paint_cover_card(&p, rect, cover, t, energy),
-            Animation::Gif => match &self.np_anim {
+            Animation::Gif => match &self.anim {
                 Some(a) => {
-                    let tex = a.frame_at(self.np_clock);
+                    let tex = a.frame_at(self.clock);
                     // Fit inside, keeping the picture's shape.
                     let (w, h) = if a.aspect > rect.aspect_ratio() {
                         (rect.width(), rect.width() / a.aspect)
@@ -449,6 +506,168 @@ impl FinaleApp {
                 }
             },
         }
+    }
+}
+
+impl FinaleApp {
+    pub fn now_playing_display(&mut self, root: &mut Ui) {
+        if !self.np.open || !self.np.popout {
+            // The pop-out opens with the latest size and place next time.
+            self.np_window_start = None;
+        }
+        if !self.np.open {
+            return;
+        }
+        let ctx = root.ctx().clone();
+
+        if self.np.popout {
+            let (size, pos) = *self.np_window_start.get_or_insert((self.np.size, self.np.window_pos));
+            let level = if self.np.on_top { WindowLevel::AlwaysOnTop } else { WindowLevel::Normal };
+            let mut builder = ViewportBuilder::default()
+                .with_title("Now playing \u{00B7} Finale")
+                .with_inner_size(size)
+                .with_min_inner_size(MIN_SIZE)
+                .with_decorations(false)
+                .with_transparent(crate::render::transparent_windows())
+                .with_resizable(true)
+                .with_window_level(level);
+            if let Some(p) = pos {
+                builder = builder.with_position(p);
+            }
+            // Drawn on its own schedule (see `NpModel`).
+            let model = self.np_model.clone();
+            ctx.show_viewport_deferred(popout_id(), builder, move |ui, _class| lock(&model).draw_popout(ui));
+        } else {
+            // First shown at the right, above the player bar.
+            let screen = ctx.content_rect();
+            let default_pos = pos2(
+                (screen.right() - self.np.size[0] - 48.0).max(screen.left()),
+                (screen.bottom() - 96.0 - self.np.size[1] - 48.0).max(screen.top() + 8.0),
+            );
+            let shade = (self.np.background * self.np.opacity).clamp(0.0, 1.0);
+            let frame = Frame::NONE.corner_radius(CornerRadius::same(RADIUS)).shadow(Shadow {
+                offset: [0, 10],
+                blur: 28,
+                spread: 0,
+                color: Color32::from_black_alpha((90.0 * shade) as u8),
+            });
+            let model = &self.np_model;
+            let resp = egui::Window::new("Now playing")
+                .id(Id::unique("finale_now_playing_window"))
+                .title_bar(false)
+                .collapsible(false)
+                .resizable(true)
+                .default_size(self.np.size)
+                .default_pos(default_pos)
+                .min_size(vec2(MIN_SIZE[0], MIN_SIZE[1]))
+                .frame(frame)
+                .show(&ctx, |ui| {
+                    let full = ui.available_rect_before_wrap();
+                    ui.set_min_size(full.size());
+                    lock(model).card(ui, full, false);
+                });
+            if let Some(r) = resp {
+                lock(&self.np_model).remember_size(r.response.rect.size());
+            }
+            // Clicks on the in-app display take effect straight away.
+            self.sync_now_playing(&ctx);
+        }
+    }
+
+    /// Hand the song and settings to the Now playing card, and act on what
+    /// was done on it. Runs every frame of the main window.
+    pub fn sync_now_playing(&mut self, ctx: &egui::Context) {
+        let np_model = self.np_model.clone();
+        let mut m = lock(&np_model);
+
+        // What was done on the card.
+        if m.clicks.changed {
+            // Settings changed on the card (its menu, Ctrl + mouse wheel).
+            self.np = m.np.clone();
+        }
+        // Moved or resized: only those (so a slider being dragged on the
+        // Settings page isn't put back).
+        if let Some(size) = m.size.take() {
+            self.np.size = size;
+            self.mark_dirty();
+        }
+        if let Some(pos) = m.pos.take() {
+            self.np.window_pos = Some(pos);
+            self.mark_dirty();
+        }
+        let clicks = std::mem::take(&mut m.clicks);
+        let cmds = std::mem::take(&mut m.player);
+        let keys = std::mem::take(&mut m.keys);
+        drop(m);
+        for c in cmds {
+            log::debug!("Now playing card: {c:?}");
+            match c {
+                PlayerCmd::Prev => self.player.prev(),
+                PlayerCmd::Toggle => self.player.toggle(),
+                PlayerCmd::Next => self.player.next(),
+                PlayerCmd::Seek(s) => self.player.seek(s.min(self.current_duration())),
+            }
+        }
+        for (mods, key) in keys {
+            self.apply_shortcut(mods, key);
+        }
+        self.np_clicks(ctx, clicks);
+
+        // What the card shows.
+        let mut m = lock(&np_model);
+        let current = self.player.current();
+        let (title, artist) = match current {
+            Some(id) => (self.lib.tracks[id].title.clone(), self.lib.tracks[id].artist.clone()),
+            None => ("Nothing playing".to_owned(), String::new()),
+        };
+        let cover = current.map(|id| self.lib.track_cover(id));
+        // The pop-out only redraws by itself while it moves: wake it for news.
+        let news = m.title != title || m.playing != self.player.playing || m.np != self.np || m.cover != cover;
+        m.np = self.np.clone();
+        m.title = title;
+        m.artist = artist;
+        m.cover = cover;
+        m.playing = self.player.playing;
+        m.elapsed = self.player.elapsed;
+        m.synced = Instant::now();
+        m.duration = self.current_duration();
+        m.main_window = self.main_window;
+        drop(m);
+        if news && self.np.open && self.np.popout {
+            ctx.request_repaint_of(popout_id());
+        }
+    }
+
+    fn np_clicks(&mut self, ctx: &egui::Context, c: NpClicks) {
+        if c.close {
+            self.np.open = false;
+        }
+        if c.toggle_popout {
+            self.np.popout = !self.np.popout;
+        }
+        if c.toggle_pin {
+            self.np.on_top = !self.np.on_top;
+        }
+        if c.open_settings {
+            self.view = View::Settings;
+            ctx.send_viewport_cmd_to(ViewportId::ROOT, ViewportCommand::Focus);
+        }
+        if c.choose_gif {
+            self.choose_gif();
+        }
+        if c.close || c.toggle_popout || c.toggle_pin || c.changed {
+            self.mark_dirty();
+        }
+    }
+
+    /// The in-app display is on screen and moving (the main window must
+    /// redraw for it; the pop-out redraws by itself).
+    pub fn np_in_app_animating(&self) -> bool {
+        self.np.open && !self.np.popout && lock(&self.np_model).animating()
+    }
+
+    pub fn np_frame(&self) -> Duration {
+        lock(&self.np_model).frame()
     }
 }
 
@@ -948,6 +1167,85 @@ fn hash(i: u32, k: u32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Run the card for a few frames with these input events, as a headless egui.
+    fn card_frames(m: &mut NpModel, frames: Vec<Vec<egui::Event>>, popout: bool) {
+        let ctx = egui::Context::default();
+        let full = Rect::from_min_size(Pos2::ZERO, vec2(320.0, 430.0));
+        for (i, events) in std::iter::once(Vec::new()).chain(frames).enumerate() {
+            let input = egui::RawInput {
+                screen_rect: Some(full),
+                time: Some(i as f64 * 0.05),
+                events,
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| {
+                if popout {
+                    m.draw_popout(ui);
+                } else {
+                    m.card(ui, full, false);
+                }
+            });
+            out.textures_delta.clear(); // no GPU here
+
+        }
+    }
+
+    fn click(at: Pos2) -> Vec<Vec<egui::Event>> {
+        let button = |pressed| egui::Event::PointerButton {
+            pos: at,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        vec![vec![egui::Event::PointerMoved(at)], vec![button(true)], vec![button(false)]]
+    }
+
+    #[test]
+    fn card_buttons_reach_the_app() {
+        let mut m = NpModel { title: "Song".into(), duration: 100.0, ..Default::default() };
+        m.np.show_info = true;
+        // The play button: centered, in the controls row under the song.
+        let info_top = 430.0 - PAD - INFO_H + 6.0;
+        card_frames(&mut m, click(pos2(160.0, info_top + 84.0)), false);
+        assert!(matches!(m.player.as_slice(), [PlayerCmd::Toggle]), "{:?}", m.player);
+        assert!(m.playing, "shown as playing straight away");
+        assert!(m.has_news());
+    }
+
+    #[test]
+    fn popout_passes_shortcut_keys_on() {
+        let mut m = NpModel::default();
+        let key = |pressed| egui::Event::Key {
+            key: Key::Space,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        };
+        card_frames(&mut m, vec![vec![key(true)], vec![key(false)]], true);
+        assert_eq!(m.keys, [(Modifiers::NONE, Key::Space)]);
+        assert!(m.has_news(), "wakes the main window");
+    }
+
+    #[test]
+    fn animation_runs_on_real_time_and_settles_when_paused() {
+        let mut m = NpModel { playing: true, ..Default::default() };
+        m.np.fps = 30;
+        assert_eq!(m.frame(), Duration::from_secs_f32(1.0 / 30.0));
+        m.last_draw = Instant::now() - Duration::from_millis(50);
+        m.tick();
+        assert!(m.clock > 0.04 && m.energy > 0.0);
+        assert!(m.animating());
+        m.playing = false;
+        for _ in 0..200 {
+            m.last_draw = Instant::now() - Duration::from_millis(100);
+            m.tick();
+        }
+        assert!(!m.animating(), "stops asking for frames once settled");
+        m.np.fps = 0;
+        assert!(m.frame().is_zero());
+    }
 
     #[test]
     fn hash_is_stable_and_in_range() {

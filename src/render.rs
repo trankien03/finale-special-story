@@ -1,13 +1,23 @@
 //! Graphics setup that works on as many GPUs as possible.
 //!
-//! On Windows we try, in order: wgpu on DX12, wgpu on Vulkan, then plain
-//! OpenGL (glow). Each stage runs in its own process (see `main.rs`), so a
-//! stage that fails at startup simply hands over to the next one.
+//! On Windows we try, in order: wgpu on DX12, plain OpenGL (glow), then wgpu
+//! on Vulkan. Each stage runs in its own process (see `main.rs`), so a stage
+//! that fails at startup simply hands over to the next one. Vulkan is last:
+//! on some PCs it hangs instead of failing, and a hang never hands over.
+//!
+//! Efficiency (measured with a song playing and the pop-out open, on a
+//! laptop whose monitor hangs off its discrete GPU): DX12 3.7% of the GPU,
+//! 4.4% with see-through windows, OpenGL 3.5%, the integrated GPU 10.2%.
+//! So see-through windows are only turned on when the pop-out is in use.
 //!
 //! Overrides (mostly for debugging):
 //! - `FINALE_RENDERER=dx12 | vulkan | glow | default` forces one renderer, no fallback.
 //! - `WGPU_BACKEND=...` (wgpu's own variable) is respected: wgpu is tried with
 //!   exactly what you set, then OpenGL.
+//! - `FINALE_GPU=low | high` uses the integrated (power-saving) or the
+//!   discrete (fastest) graphics card. By default Finale uses the card that
+//!   drives the main screen, which avoids copying every frame between cards.
+//! - `FINALE_TRANSPARENT=0` turns off see-through windows on DirectX 12.
 
 use eframe::egui_wgpu::{NativeAdapterSelectorMethod, WgpuSetup, WgpuSetupCreateNew};
 use eframe::wgpu::{self, Backends};
@@ -21,6 +31,14 @@ static TRANSPARENT: AtomicBool = AtomicBool::new(false);
 /// True when a window's background can show the desktop behind it.
 pub fn transparent_windows() -> bool {
     TRANSPARENT.load(Ordering::Relaxed)
+}
+
+/// Running on DX12 without see-through windows: a restart (with the pop-out
+/// on) would turn them on.
+static TRANSPARENT_ON_RESTART: AtomicBool = AtomicBool::new(false);
+
+pub fn transparent_after_restart() -> bool {
+    TRANSPARENT_ON_RESTART.load(Ordering::Relaxed)
 }
 
 /// Env var the launcher uses to tell the next process which stage to run.
@@ -77,7 +95,7 @@ impl Plan {
         let chain = match forced {
             Some(r) => vec![r],
             None if wgpu_backend_set => vec![Renderer::Default, Renderer::Glow],
-            None if windows => vec![Renderer::Dx12, Renderer::Vulkan, Renderer::Glow],
+            None if windows => vec![Renderer::Dx12, Renderer::Glow, Renderer::Vulkan],
             None => vec![Renderer::Default, Renderer::Glow],
         };
         let stage = stage.min(chain.len() - 1);
@@ -85,29 +103,60 @@ impl Plan {
     }
 }
 
-/// Lower is better: a real GPU beats software rendering, and an
-/// integrated/discrete GPU beats virtual or unknown adapters.
-fn adapter_rank(device_type: wgpu::DeviceType) -> (u8, u8) {
+/// Which graphics card to use when a PC has two.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum GpuPreference {
+    /// The card driving the main screen (Windows lists it first). Measured
+    /// on a laptop with its monitor on the discrete card: 4.4% of that card,
+    /// against 10.2% of the integrated one plus a copy of every frame.
+    MainScreen,
+    /// The integrated, power-saving card.
+    LowPower,
+    /// The discrete, fastest card.
+    HighPerformance,
+}
+
+pub fn gpu_preference() -> GpuPreference {
+    match std::env::var("FINALE_GPU").ok().as_deref().map(str::to_ascii_lowercase).as_deref() {
+        Some("high" | "discrete" | "performance" | "fast") => GpuPreference::HighPerformance,
+        Some("low" | "integrated" | "power" | "saving") => GpuPreference::LowPower,
+        _ => GpuPreference::MainScreen,
+    }
+}
+
+/// Lower is better: a real GPU beats virtual or unknown adapters and
+/// software rendering; among real ones `pref` decides, and then the order
+/// the system lists them in (`index`, main screen's card first).
+fn adapter_rank(device_type: wgpu::DeviceType, index: usize, pref: GpuPreference) -> (u8, u8, usize) {
     use wgpu::DeviceType::*;
-    let device = match device_type {
-        DiscreteGpu => 0,
-        IntegratedGpu => 1,
-        VirtualGpu => 2,
-        Other => 3,
-        Cpu => 4,
+    let class = match device_type {
+        DiscreteGpu | IntegratedGpu => 0,
+        VirtualGpu => 1,
+        Other => 2,
+        Cpu => 3,
     };
-    let software = u8::from(device_type == Cpu);
-    (software, device)
+    let wanted = match (device_type, pref) {
+        (IntegratedGpu, GpuPreference::LowPower) | (DiscreteGpu, GpuPreference::HighPerformance) => 0,
+        (_, GpuPreference::MainScreen) => 0,
+        _ => 1,
+    };
+    (class, wanted, index)
 }
 
 /// Pick the best adapter that can actually draw to our window.
 fn adapter_selector() -> NativeAdapterSelectorMethod {
     Arc::new(|adapters, surface| {
+        for (i, a) in adapters.iter().enumerate() {
+            let info = a.get_info();
+            log::debug!("Graphics card {i}: {} ({:?}, {:?})", info.name, info.device_type, info.backend);
+        }
+        let pref = gpu_preference();
         adapters
             .iter()
-            .filter(|a| surface.is_none_or(|s| a.is_surface_supported(s)))
-            .min_by_key(|a| adapter_rank(a.get_info().device_type))
-            .cloned()
+            .enumerate()
+            .filter(|(_, a)| surface.is_none_or(|s| a.is_surface_supported(s)))
+            .min_by_key(|(i, a)| adapter_rank(a.get_info().device_type, *i, pref))
+            .map(|(_, a)| a.clone())
             .inspect(|a| {
                 let i = a.get_info();
                 log::info!("GPU: {} ({:?}, {:?})", i.name, i.device_type, i.backend);
@@ -128,7 +177,9 @@ pub fn app_icon() -> std::sync::Arc<egui::IconData> {
     std::sync::Arc::new(icon)
 }
 
-pub fn native_options(renderer: Renderer) -> eframe::NativeOptions {
+/// `see_through`: the pop-out "Now playing" window is in use, so let windows
+/// show the desktop behind them (costs a little more of the GPU).
+pub fn native_options(renderer: Renderer, see_through: bool) -> eframe::NativeOptions {
     let mut options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Finale: Special Story")
@@ -147,7 +198,11 @@ pub fn native_options(renderer: Renderer) -> eframe::NativeOptions {
             setup.instance_descriptor.backends =
                 if renderer == Renderer::Dx12 { Backends::DX12 } else { Backends::VULKAN };
             setup.native_adapter_selector = Some(adapter_selector());
-            if renderer == Renderer::Dx12 {
+            let transparent_allowed = std::env::var("FINALE_TRANSPARENT").map_or(see_through, |v| v != "0");
+            if renderer == Renderer::Dx12 && !transparent_allowed {
+                TRANSPARENT_ON_RESTART.store(true, Ordering::Relaxed);
+            }
+            if renderer == Renderer::Dx12 && transparent_allowed {
                 // Lets the pop-out "Now playing" window be see-through. The main
                 // window paints itself fully opaque, so it looks the same.
                 setup.instance_descriptor.backend_options.dx12.presentation_system =
@@ -173,9 +228,9 @@ mod tests {
     }
 
     #[test]
-    fn windows_chain_is_dx12_then_vulkan_then_opengl() {
+    fn windows_chain_is_dx12_then_opengl_then_vulkan() {
         let p = Plan::new(true, false, None, 0);
-        assert_eq!(p.chain, [Renderer::Dx12, Renderer::Vulkan, Renderer::Glow]);
+        assert_eq!(p.chain, [Renderer::Dx12, Renderer::Glow, Renderer::Vulkan]);
         assert_eq!(p.stage, 0);
     }
 
@@ -211,10 +266,20 @@ mod tests {
     }
 
     #[test]
-    fn real_gpus_beat_software_and_discrete_beats_integrated() {
+    fn real_gpus_beat_software_and_the_preference_picks_between_them() {
+        use GpuPreference::*;
         use wgpu::DeviceType::*;
-        assert!(adapter_rank(DiscreteGpu) < adapter_rank(IntegratedGpu));
-        assert!(adapter_rank(IntegratedGpu) < adapter_rank(VirtualGpu));
-        assert!(adapter_rank(Other) < adapter_rank(Cpu));
+        // Default: whichever real card the system lists first (the main screen's).
+        assert!(adapter_rank(DiscreteGpu, 0, MainScreen) < adapter_rank(IntegratedGpu, 1, MainScreen));
+        assert!(adapter_rank(IntegratedGpu, 0, MainScreen) < adapter_rank(DiscreteGpu, 1, MainScreen));
+        // ...but never a virtual or software one ahead of a real card.
+        assert!(adapter_rank(IntegratedGpu, 3, MainScreen) < adapter_rank(VirtualGpu, 0, MainScreen));
+        assert!(adapter_rank(DiscreteGpu, 3, MainScreen) < adapter_rank(Cpu, 0, MainScreen));
+        // Asked for: the integrated or the discrete card, wherever it's listed.
+        assert!(adapter_rank(IntegratedGpu, 1, LowPower) < adapter_rank(DiscreteGpu, 0, LowPower));
+        assert!(adapter_rank(DiscreteGpu, 1, HighPerformance) < adapter_rank(IntegratedGpu, 0, HighPerformance));
+        for pref in [MainScreen, LowPower, HighPerformance] {
+            assert!(adapter_rank(Other, 0, pref) < adapter_rank(Cpu, 0, pref));
+        }
     }
 }

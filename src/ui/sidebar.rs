@@ -209,9 +209,9 @@ impl FinaleApp {
                         }
                         None => {
                             let status = if self.lib.is_demo {
-                                "Demo library  ·  v0.2".to_owned()
+                                format!("Demo library  ·  v{}", env!("CARGO_PKG_VERSION"))
                             } else {
-                                format!("{} songs  ·  v0.2", self.lib.tracks.len())
+                                format!("{} songs  ·  v{}", self.lib.tracks.len(), env!("CARGO_PKG_VERSION"))
                             };
                             text_at(
                                 ui.painter(),

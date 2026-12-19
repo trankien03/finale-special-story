@@ -200,7 +200,9 @@ impl FinaleApp {
                             .changed();
                         ui.label(RichText::new("Card behind the animation").size(14.0).color(TEXT()));
                         changed |= ui.add(Slider::new(&mut self.np.background, 0.0..=1.0).custom_formatter(pct)).changed();
-                        let note = if crate::render::transparent_windows() {
+                        let note = if crate::render::transparent_after_restart() && self.np.popout {
+                            "At 0% only the animation, the song and the controls float. Restart Finale to let the pop-out window show your desktop behind it."
+                        } else if crate::render::transparent_windows() {
                             "At 0% only the animation, the song and the controls float, on the app or on your desktop."
                         } else {
                             "At 0% only the animation, the song and the controls float. (With this graphics mode the pop-out window can't show the desktop behind it.)"
@@ -221,6 +223,21 @@ impl FinaleApp {
                                 }
                             }
                         });
+                        ui.add_space(4.0);
+                        ui.label(RichText::new("Smoothness").size(14.0).color(TEXT()));
+                        ui.horizontal_wrapped(|ui| {
+                            for (label, fps) in [("30 fps", 30), ("60 fps", 60), ("Screen rate", 0)] {
+                                if chip(ui, label, self.np.fps == fps) {
+                                    self.np.fps = fps;
+                                    changed = true;
+                                }
+                            }
+                        });
+                        ui.label(
+                            RichText::new("30 fps looks smooth and uses the least of your graphics card. Screen rate follows your monitor (up to 144 times a second or more).")
+                                .size(12.0)
+                                .color(MUTED()),
+                        );
                         ui.add_space(4.0);
                         ui.label(RichText::new("Animation").size(14.0).color(TEXT()));
                         ui.horizontal_wrapped(|ui| {
@@ -244,11 +261,12 @@ impl FinaleApp {
                             if pill_button(ui, "Choose GIF\u{2026}", false).clicked() {
                                 choose_gif = true;
                             }
-                            let status = match (&self.np.gif, &self.np_anim) {
+                            let anim = crate::ui::lock_np(&self.np_model).anim.as_ref().map(|a| (a.frames.len(), a.total));
+                            let status = match (&self.np.gif, anim) {
                                 (None, _) => "No GIF chosen yet".to_owned(),
                                 (Some(_), None) => "Loading\u{2026}".to_owned(),
-                                (Some(_), Some(a)) if a.frames.len() == 1 => "A still picture".to_owned(),
-                                (Some(_), Some(a)) => format!("{} frames, {:.1} s loop", a.frames.len(), a.total),
+                                (Some(_), Some((1, _))) => "A still picture".to_owned(),
+                                (Some(_), Some((n, total))) => format!("{n} frames, {total:.1} s loop"),
                             };
                             ui.label(RichText::new(status).color(MUTED()));
                         });

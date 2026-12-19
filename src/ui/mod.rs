@@ -15,6 +15,7 @@ mod tracklist;
 pub mod widgets;
 
 pub use downloads::DownloadDialog;
+pub use now_playing::{SharedNp, lock as lock_np};
 
 use egui::{
     Align, Align2, Area, CornerRadius, FontId, Frame, Id, LayerId, Layout, Margin, Order, RichText, Stroke, Ui,

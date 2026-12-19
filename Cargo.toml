@@ -1,6 +1,6 @@
 [package]
 name = "finale"
-version = "0.2.0"
+version = "0.2.1"
 edition = "2024"
 
 # Debug-build logging (src/logging.rs); compiled out of release builds.

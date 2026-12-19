@@ -159,17 +159,17 @@ pub struct FinaleApp {
     /// Background picture (and its width / height).
     pub background: Option<(TextureHandle, f32)>,
     /// Your GIF for the "Now playing" display, once decoded.
-    pub np_anim: Option<anim::Animation>,
-    /// Animation clock (seconds); runs while music plays.
-    pub np_clock: f64,
-    /// 0 when paused, 1 when playing, eased in between (bars settle down).
-    pub np_energy: f32,
+    /// The Now playing card's song, settings, GIF and animation, shared
+    /// with the pop-out window (which draws on its own schedule).
+    pub np_model: crate::ui::SharedNp,
     /// Size and place the pop-out window opened with. Kept fixed while it is
     /// open, so moving or resizing it doesn't fight the window builder.
     pub np_window_start: Option<([f32; 2], Option<[f32; 2]>)>,
     /// The main window's handle (Windows), 0 until known.
     pub main_window: isize,
     pub sleep: Option<Sleep>,
+    /// When the last frame ran (for real time between frames).
+    last_frame: Instant,
 
     /// "Download from link": the window, the Downloads list and its settings.
     pub download_dialog: Option<Box<crate::ui::DownloadDialog>>,
@@ -236,6 +236,34 @@ const DEMO_LIKES: [&str; 5] = ["Curtain Call", "Last Train Home", "Rain on Glass
 const DEMO_RECENT: [&str; 5] = ["Curtain Call", "Afterglow", "Rain on Glass", "Lantern Season", "Mile Marker"];
 const RECENT_MAX: usize = 12;
 
+/// The keyboard shortcuts (Ctrl+F for search is handled separately).
+pub const SHORTCUTS: &[(Modifiers, Key)] = &[
+    (Modifiers::COMMAND, Key::ArrowRight),
+    (Modifiers::COMMAND, Key::ArrowLeft),
+    (Modifiers::COMMAND, Key::ArrowUp),
+    (Modifiers::COMMAND, Key::ArrowDown),
+    (Modifiers::NONE, Key::Space),
+    (Modifiers::NONE, Key::ArrowRight),
+    (Modifiers::NONE, Key::ArrowLeft),
+    (Modifiers::NONE, Key::M),
+    (Modifiers::NONE, Key::S),
+    (Modifiers::NONE, Key::R),
+    (Modifiers::NONE, Key::L),
+    (Modifiers::NONE, Key::N),
+    (Modifiers::NONE, Key::Q),
+];
+
+/// Nothing moving: still look every few seconds (new default sound output).
+const REPAINT_IDLE: Duration = Duration::from_secs(3);
+/// A song playing: the progress bar and time move (4 times a second is smooth).
+const REPAINT_PLAYING: Duration = Duration::from_millis(250);
+/// Minimized while playing: only to keep the music going.
+const REPAINT_HIDDEN: Duration = Duration::from_secs(1);
+/// The last moments of a song, so the next one starts without a gap.
+const REPAINT_SONG_END: Duration = Duration::from_millis(15);
+/// A scan or other progress bar.
+const REPAINT_PROGRESS: Duration = Duration::from_millis(100);
+
 impl FinaleApp {
     pub fn new(ctx: Context) -> Self {
         let state_path = state::default_path();
@@ -298,12 +326,11 @@ impl FinaleApp {
             np: saved.now_playing,
             startup: saved.startup,
             background: None,
-            np_anim: None,
-            np_clock: 0.0,
-            np_energy: 0.0,
+            np_model: Default::default(),
             np_window_start: None,
             main_window: 0,
             sleep: None,
+            last_frame: Instant::now(),
             download_dialog: None,
             downloads: Vec::new(),
             dl: saved.downloads,
@@ -599,7 +626,7 @@ impl FinaleApp {
                 self.apply_appearance();
             }
             PicFor::Gif => {
-                self.np_anim = anim::Animation::upload(&self.ctx, "np-anim", decoded);
+                crate::ui::lock_np(&self.np_model).anim = anim::Animation::upload(&self.ctx, "np-anim", decoded);
             }
         }
     }
@@ -1291,6 +1318,38 @@ impl FinaleApp {
         }
     }
 
+    // ---- How often to redraw ----------------------------------------------------------
+
+    /// Redraw only as often as something on screen changes. Drawing at the
+    /// screen's refresh rate (144 times a second here) while a song plays
+    /// kept the graphics card busy for a progress bar.
+    fn schedule_repaint(&self, ctx: &Context) {
+        let minimized = ctx.input(|i| i.viewport().minimized.unwrap_or(false));
+        let mut next = REPAINT_IDLE;
+        let mut want = |d: Duration| next = next.min(d);
+        if self.player.playing {
+            want(if minimized { REPAINT_HIDDEN } else { REPAINT_PLAYING });
+            // Near the end of a song, look often so the next one starts at once.
+            let dur = self.current_duration();
+            let left = dur - self.player.elapsed;
+            if dur > 0.0 && (-2.0..1.5).contains(&left) {
+                want(REPAINT_SONG_END);
+            }
+        }
+        if self.scan.is_some() {
+            want(REPAINT_PROGRESS);
+        }
+        // The in-app Now playing display (the pop-out redraws by itself).
+        if !minimized && self.np_in_app_animating() {
+            want(self.np_frame());
+        }
+        if next.is_zero() {
+            ctx.request_repaint();
+        } else {
+            ctx.request_repaint_after(next);
+        }
+    }
+
     // ---- Media keys and keyboard ---------------------------------------------------
 
     fn start_media(&mut self, frame: &eframe::Frame) {
@@ -1408,47 +1467,47 @@ impl FinaleApp {
             self.open_download_dialog(Some(url));
             return;
         }
-        if next {
-            self.player.next();
-        }
-        if prev {
-            self.player.prev();
-        }
-        if vol_up || vol_down {
-            let step = if vol_up { 0.05 } else { -0.05 };
-            self.player.volume = (self.player.volume + step).clamp(0.0, 1.0);
-            self.player.muted = false;
-        }
-        let none = Modifiers::NONE;
-        let pressed = |k: Key| ctx.input_mut(|i| i.consume_key(none, k));
-        if pressed(Key::Space) {
-            self.player.toggle();
-        }
-        if pressed(Key::ArrowRight) {
-            self.seek_by(5.0);
-        }
-        if pressed(Key::ArrowLeft) {
-            self.seek_by(-5.0);
-        }
-        if pressed(Key::M) {
-            self.player.muted = !self.player.muted;
-        }
-        if pressed(Key::S) {
-            self.player.shuffle = !self.player.shuffle;
-        }
-        if pressed(Key::R) {
-            self.player.cycle_repeat();
-        }
-        if pressed(Key::L) {
-            if let Some(id) = self.player.current() {
-                self.toggle_like(id);
+        for (on, key) in [(next, Key::ArrowRight), (prev, Key::ArrowLeft), (vol_up, Key::ArrowUp), (vol_down, Key::ArrowDown)] {
+            if on {
+                self.apply_shortcut(cmd, key);
             }
         }
-        if pressed(Key::N) {
-            self.toggle_now_playing();
+        let pressed: Vec<(Modifiers, Key)> = ctx.input_mut(|i| {
+            SHORTCUTS.iter().copied().filter(|&(m, k)| m == Modifiers::NONE && i.consume_key(m, k)).collect()
+        });
+        for (m, k) in pressed {
+            self.apply_shortcut(m, k);
         }
-        if pressed(Key::Q) {
-            self.view = if self.view == View::Queue { View::Home } else { View::Queue };
+    }
+
+    /// Do what a shortcut key does (from the main window or the pop-out).
+    pub fn apply_shortcut(&mut self, mods: Modifiers, key: Key) {
+        if self.modal.is_some() || self.download_dialog.is_some() {
+            return;
+        }
+        let ctrl = mods.command;
+        match (ctrl, key) {
+            (true, Key::ArrowRight) => self.player.next(),
+            (true, Key::ArrowLeft) => self.player.prev(),
+            (true, Key::ArrowUp | Key::ArrowDown) => {
+                let step = if key == Key::ArrowUp { 0.05 } else { -0.05 };
+                self.player.volume = (self.player.volume + step).clamp(0.0, 1.0);
+                self.player.muted = false;
+            }
+            (false, Key::Space) => self.player.toggle(),
+            (false, Key::ArrowRight) => self.seek_by(5.0),
+            (false, Key::ArrowLeft) => self.seek_by(-5.0),
+            (false, Key::M) => self.player.muted = !self.player.muted,
+            (false, Key::S) => self.player.shuffle = !self.player.shuffle,
+            (false, Key::R) => self.player.cycle_repeat(),
+            (false, Key::L) => {
+                if let Some(id) = self.player.current() {
+                    self.toggle_like(id);
+                }
+            }
+            (false, Key::N) => self.toggle_now_playing(),
+            (false, Key::Q) => self.view = if self.view == View::Queue { View::Home } else { View::Queue },
+            _ => {}
         }
     }
 
@@ -1515,7 +1574,11 @@ impl eframe::App for FinaleApp {
 
     /// Runs before every `ui` pass: time, input and state only (no painting).
     fn logic(&mut self, ctx: &Context, frame: &mut eframe::Frame) {
-        let dt = ctx.input(|i| i.stable_dt).min(0.1);
+        // Real time since the last frame: frames are no longer drawn at the
+        // screen's refresh rate, so egui's frame-time guess would be wrong.
+        let now = Instant::now();
+        let dt = now.duration_since(self.last_frame).as_secs_f32().min(1.0);
+        self.last_frame = now;
 
         self.start_media(frame);
         self.poll_background();
@@ -1535,26 +1598,11 @@ impl eframe::App for FinaleApp {
             self.appearance.ui_scale = zoom;
             self.dirty = true;
         }
-        if self.np.open {
-            let target = if self.player.playing || self.np.animate_when_paused { 1.0 } else { 0.0 };
-            let before = self.np_energy;
-            self.np_energy += (target - self.np_energy) * (dt * 4.0).min(1.0);
-            if target > 0.0 {
-                self.np_clock += dt as f64;
-                ctx.request_repaint();
-            } else if (before - self.np_energy).abs() > 0.001 {
-                ctx.request_repaint(); // bars settling down
-            }
-        }
+        self.sync_now_playing(ctx);
         self.sync_media();
         self.follow_default_device();
         self.sync_audio(dt);
-        if self.player.playing || self.scan.is_some() {
-            ctx.request_repaint();
-        } else {
-            // Keep checking for a new default output device now and then.
-            ctx.request_repaint_after(Duration::from_secs(3));
-        }
+        self.schedule_repaint(ctx);
 
         self.autosave();
         self.log_changes(ctx);

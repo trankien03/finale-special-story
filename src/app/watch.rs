@@ -28,6 +28,11 @@ pub(super) struct Watch {
     settings_logged: Value,
     settings_seen: Value,
     settings_changed: Instant,
+    /// Frames drawn since `frames_since` (the redraw rate is logged).
+    frames: u32,
+    frames_since: Instant,
+    /// What asked for those frames ("src/app.rs:1544" → how many times).
+    causes: std::collections::HashMap<String, u32>,
 }
 
 impl Watch {
@@ -48,6 +53,9 @@ impl Watch {
             settings_logged: Value::Null,
             settings_seen: Value::Null,
             settings_changed: Instant::now(),
+            frames: 0,
+            frames_since: Instant::now(),
+            causes: Default::default(),
         }
     }
 }
@@ -245,6 +253,25 @@ impl FinaleApp {
             if w.settings_seen != w.settings_logged {
                 ctx.request_repaint_after(SETTLE);
             }
+        }
+
+        // How often the app redraws (it should be rare unless something moves).
+        w.frames += 1;
+        for c in ctx.repaint_causes() {
+            let file = c.file.rsplit(['/', '\\']).next().unwrap_or(c.file);
+            *w.causes.entry(format!("{file}:{}", c.line)).or_default() += 1;
+        }
+        let span = w.frames_since.elapsed();
+        if span >= Duration::from_secs(10) {
+            let mut causes: Vec<_> = w.causes.drain().collect();
+            causes.sort_by(|a, b| b.1.cmp(&a.1));
+            let top: Vec<String> = causes.iter().take(4).map(|(k, n)| format!("{k} \u{00D7}{n}")).collect();
+            lines.push((
+                log::Level::Debug,
+                format!("Redraws: {:.1} per second (asked by {})", w.frames as f32 / span.as_secs_f32(), top.join(", ")),
+            ));
+            w.frames = 0;
+            w.frames_since = now;
         }
 
         w.first = false;

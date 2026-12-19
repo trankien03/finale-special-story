@@ -30,7 +30,10 @@ use render::Renderer;
 const STARTUP_WINDOW: Duration = Duration::from_secs(15);
 
 fn run(renderer: Renderer) -> Result<(), String> {
-    let options = render::native_options(renderer);
+    // See-through windows cost a little GPU: only when the pop-out is in use.
+    let see_through = state::default_path().and_then(|p| state::load(&p)).is_some_and(|s| s.now_playing.popout);
+    log::info!("See-through windows: {}", if see_through { "on (pop-out in use)" } else { "off" });
+    let options = render::native_options(renderer, see_through);
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         eframe::run_native(
             "Finale: Special Story",
@@ -65,7 +68,13 @@ fn main() -> ExitCode {
     logging::init();
     let plan = render::Plan::from_env();
     let renderer = plan.chain[plan.stage];
-    log::info!("Renderer: {} (try {} of {})", renderer.name(), plan.stage + 1, plan.chain.len());
+    log::info!(
+        "Renderer: {} (try {} of {}), graphics card preference: {:?}",
+        renderer.name(),
+        plan.stage + 1,
+        plan.chain.len(),
+        render::gpu_preference()
+    );
     let started = Instant::now();
 
     let Err(err) = run(renderer) else {

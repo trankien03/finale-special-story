@@ -181,6 +181,9 @@ pub struct NowPlayingSettings {
     pub effects: Effects,
     /// Where the pop-out window was last, on the desktop.
     pub window_pos: Option<[f32; 2]>,
+    /// Animation frames per second; 0 = as fast as the screen refreshes.
+    /// 30 looks smooth and uses far less of the graphics card.
+    pub fps: u32,
 }
 
 impl Default for NowPlayingSettings {
@@ -198,6 +201,7 @@ impl Default for NowPlayingSettings {
             background: 0.85,
             effects: Effects::Sakura,
             window_pos: None,
+            fps: 30,
         }
     }
 }
