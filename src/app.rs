@@ -18,9 +18,10 @@ use crate::player::Player;
 use crate::scan::{self, ScanMsg};
 use crate::download::tools::InstallMsg;
 use crate::download::{Job, Manager, Tools};
+use crate::lyrics::{self, Lyrics};
 use crate::state::{
-    self, Animation, Appearance, DownloadSettings, NowPlayingSettings, Resume, Saved, SavedPlaylist, StartPage, Startup,
-    TrackEdit,
+    self, Animation, Appearance, DownloadSettings, LyricsSettings, NowPlayingSettings, Resume, Saved, SavedPlaylist,
+    StartPage, Startup, TrackEdit,
 };
 use crate::theme;
 
@@ -41,6 +42,19 @@ pub enum View {
     Settings,
     /// Songs downloading from links.
     Downloads,
+    /// The playing song's lyrics.
+    Lyrics,
+}
+
+/// Lyrics for the playing song.
+#[derive(Clone)]
+pub enum LyricsStatus {
+    /// Not looked for (nothing asked for them yet).
+    Idle,
+    Loading,
+    Found(std::sync::Arc<Lyrics>),
+    None,
+    Failed(String),
 }
 
 /// Sleep timer: pause the music later.
@@ -86,14 +100,21 @@ pub enum TrackAction {
     AddToQueue(Vec<usize>),
     AddToPlaylist(usize, Vec<usize>),
     NewPlaylistWith(Vec<usize>),
-    RemoveFromPlaylist { playlist: usize, id: usize },
-    RemoveFromQueue(usize),
+    RemoveFromPlaylist { playlist: usize, ids: Vec<usize> },
+    /// Queue positions.
+    RemoveFromQueue(Vec<usize>),
     MoveInQueue { from: usize, to: usize },
+    /// Dragged in the queue: positions, dropped before position `gap`.
+    MoveQueueRows { positions: Vec<usize>, gap: usize },
+    /// Dragged in a playlist: rows (indexes into its songs), dropped before row `gap`.
+    MovePlaylistRows { playlist: usize, rows: Vec<usize>, gap: usize },
     ToggleLike(usize),
+    /// Like (true) or unlike several songs.
+    SetLiked(Vec<usize>, bool),
     GoToArtist(String),
     GoToAlbum(usize),
     Edit(usize),
-    RemoveFromLibrary(usize),
+    RemoveFromLibrary(Vec<usize>),
 }
 
 /// The picture part of the "Edit details" dialog.
@@ -145,6 +166,11 @@ pub struct FinaleApp {
     pub modal: Option<Modal>,
     /// Ask the search box to take keyboard focus (Ctrl+F).
     pub focus_search: bool,
+    /// Songs selected in a song list.
+    pub selection: crate::ui::Selection,
+    /// After songs were dragged, the list (whose songs just changed) that
+    /// keeps the selection.
+    pub selection_follow: Option<crate::ui::ListMode>,
 
     pub audio: Audio,
     /// Most recently started songs, newest first.
@@ -181,6 +207,17 @@ pub struct FinaleApp {
     pub dl_install_progress: Option<(&'static str, u64, Option<u64>)>,
     pub dl_install_error: Option<String>,
     pub dl_update: Option<Receiver<Result<String, String>>>,
+    /// Sound outputs, as last listed.
+    pub devices: Vec<String>,
+    pub lyrics: LyricsStatus,
+    pub lyrics_settings: LyricsSettings,
+    /// The song (key) the lyrics are for or being looked up for.
+    lyrics_for: Option<String>,
+    lyrics_rx: Option<Receiver<(String, Result<Option<Lyrics>, String>)>>,
+    /// Lyric line the Lyrics page last scrolled to.
+    pub lyrics_line: Option<usize>,
+    /// When you last scrolled the lyrics yourself.
+    pub lyrics_follow_paused: Option<Instant>,
     dl_folder_pick: Option<Receiver<Option<(FolderFor, PathBuf)>>>,
     dl_manager: Option<Manager>,
     /// Songs downloaded from links: source id → file.
@@ -251,6 +288,7 @@ pub const SHORTCUTS: &[(Modifiers, Key)] = &[
     (Modifiers::NONE, Key::L),
     (Modifiers::NONE, Key::N),
     (Modifiers::NONE, Key::Q),
+    (Modifiers::NONE, Key::Y),
 ];
 
 /// Nothing moving: still look every few seconds (new default sound output).
@@ -317,6 +355,8 @@ impl FinaleApp {
             playlists: saved.playlists.into_iter().map(|p| UserPlaylist::new(p.name, p.tracks)).collect(),
             modal: None,
             focus_search: false,
+            selection: Default::default(),
+            selection_follow: None,
             audio,
             recent: Vec::new(),
             toast: None,
@@ -339,6 +379,13 @@ impl FinaleApp {
             dl_install_progress: None,
             dl_install_error: None,
             dl_update: None,
+            devices: Vec::new(),
+            lyrics: LyricsStatus::Idle,
+            lyrics_settings: saved.lyrics,
+            lyrics_for: None,
+            lyrics_rx: None,
+            lyrics_line: None,
+            lyrics_follow_paused: None,
             dl_folder_pick: None,
             dl_manager: None,
             downloaded: saved.downloaded,
@@ -747,17 +794,32 @@ impl FinaleApp {
                 let name = self.next_playlist_name();
                 self.modal = Some(Modal::NewPlaylist { name, add: ids });
             }
-            TrackAction::RemoveFromPlaylist { playlist, id } => {
+            TrackAction::RemoveFromPlaylist { playlist, ids } => {
                 if let Some(pl) = self.playlists.get_mut(playlist) {
-                    let key = &self.lib.tracks[id].key;
-                    pl.keys.retain(|k| k != key);
-                    pl.ids.retain(|&i| i != id);
+                    let keys: Vec<&String> = ids.iter().map(|&id| &self.lib.tracks[id].key).collect();
+                    pl.keys.retain(|k| !keys.contains(&k));
+                    pl.ids.retain(|i| !ids.contains(i));
                     self.dirty = true;
+                    if ids.len() > 1 {
+                        let name = pl.name.clone();
+                        self.toast(format!("Removed {} songs from \u{201C}{name}\u{201D}", ids.len()), false);
+                    }
                 }
             }
-            TrackAction::RemoveFromQueue(pos) => self.player.remove_at(pos),
+            TrackAction::RemoveFromQueue(positions) => self.player.remove_positions(&positions),
             TrackAction::MoveInQueue { from, to } => self.player.move_item(from, to),
+            TrackAction::MoveQueueRows { positions, gap } => self.player.move_block(&positions, gap),
+            TrackAction::MovePlaylistRows { playlist, rows, gap } => self.move_in_playlist(playlist, &rows, gap),
             TrackAction::ToggleLike(id) => self.toggle_like(id),
+            TrackAction::SetLiked(ids, like) => {
+                for id in &ids {
+                    if self.liked.contains(id) != like {
+                        self.toggle_like(*id);
+                    }
+                }
+                let what = self.songs_label(&ids, ids.len());
+                self.toast(if like { format!("Added {what} to Liked Songs") } else { format!("Removed {what} from Liked Songs") }, false);
+            }
             TrackAction::GoToArtist(name) => self.open_artist(&name),
             TrackAction::GoToAlbum(a) => self.view = View::Album(a),
             TrackAction::Edit(id) => {
@@ -770,8 +832,40 @@ impl FinaleApp {
                     whole_album: false,
                 });
             }
-            TrackAction::RemoveFromLibrary(id) => self.remove_from_library(id),
+            TrackAction::RemoveFromLibrary(ids) => match ids.as_slice() {
+                [id] => self.remove_from_library(*id),
+                _ => {
+                    for &id in &ids {
+                        self.take_out_of_library(id);
+                    }
+                    self.toast(format!("Removed {} songs from your library. The files were not deleted.", ids.len()), false);
+                }
+            },
         }
+    }
+
+    /// Move playlist rows (indexes into its songs) together before row `gap`.
+    /// Songs that are missing right now keep their place in the saved list.
+    fn move_in_playlist(&mut self, p: usize, rows: &[usize], gap: usize) {
+        let Some(pl) = self.playlists.get_mut(p) else { return };
+        let moving: Vec<String> = {
+            let mut rs: Vec<usize> = rows.iter().copied().filter(|&r| r < pl.ids.len()).collect();
+            rs.sort_unstable();
+            rs.dedup();
+            rs.iter().map(|&r| self.lib.tracks[pl.ids[r]].key.clone()).collect()
+        };
+        if moving.is_empty() {
+            return;
+        }
+        // The first song at or after the gap that isn't moving: insert before it.
+        let anchor = (gap..pl.ids.len()).map(|r| &self.lib.tracks[pl.ids[r]].key).find(|k| !moving.contains(k)).cloned();
+        pl.keys.retain(|k| !moving.contains(k));
+        let at = anchor.and_then(|a| pl.keys.iter().position(|k| *k == a)).unwrap_or(pl.keys.len());
+        for (k, key) in moving.into_iter().enumerate() {
+            pl.keys.insert(at + k, key);
+        }
+        self.rebuild_playlists();
+        self.dirty = true;
     }
 
     /// "“Song”" for one song, "3 songs" for more.
@@ -782,8 +876,16 @@ impl FinaleApp {
     /// Take a song out of the library (and the queue, likes, playlists).
     /// The file itself is not touched; adding it again brings it back.
     pub fn remove_from_library(&mut self, id: usize) {
-        let key = self.lib.tracks[id].key.clone();
         let title = self.lib.tracks[id].title.clone();
+        self.take_out_of_library(id);
+        self.toast(
+            format!("Removed \u{201C}{title}\u{201D} from your library. The file was not deleted."),
+            false,
+        );
+    }
+
+    fn take_out_of_library(&mut self, id: usize) {
+        let key = self.lib.tracks[id].key.clone();
         self.lib.remove(id);
         self.player.remove_track(id);
         self.liked.remove(&id);
@@ -793,10 +895,6 @@ impl FinaleApp {
         }
         self.removed_keys.insert(key);
         self.dirty = true;
-        self.toast(
-            format!("Removed \u{201C}{title}\u{201D} from your library. The file was not deleted."),
-            false,
-        );
     }
 
     // ---- Playlists --------------------------------------------------------------
@@ -1339,6 +1437,14 @@ impl FinaleApp {
         if self.scan.is_some() {
             want(REPAINT_PROGRESS);
         }
+        // Karaoke on the Lyrics page.
+        let synced = matches!(&self.lyrics, LyricsStatus::Found(l) if l.synced);
+        if self.view == View::Lyrics && self.player.playing && synced && !minimized {
+            want(Duration::from_millis(33));
+        }
+        if self.lyrics_rx.is_some() {
+            want(REPAINT_PROGRESS);
+        }
         // The in-app Now playing display (the pop-out redraws by itself).
         if !minimized && self.np_in_app_animating() {
             want(self.np_frame());
@@ -1348,6 +1454,81 @@ impl FinaleApp {
         } else {
             ctx.request_repaint_after(next);
         }
+    }
+
+    // ---- Sound outputs and lyrics ----------------------------------------------------
+
+    /// List the sound outputs again (they come and go).
+    pub fn refresh_devices(&mut self) {
+        self.devices = audio::output_devices();
+    }
+
+    /// Lyrics are wanted while the Lyrics page or the karaoke display shows.
+    fn wants_lyrics(&self) -> bool {
+        self.view == View::Lyrics || (self.np.open && self.lyrics_settings.karaoke)
+    }
+
+    /// Look the playing song's lyrics up when they're wanted, and take in
+    /// what the lookup found. Runs every frame.
+    fn update_lyrics(&mut self) {
+        if let Some(rx) = &self.lyrics_rx {
+            match rx.try_recv() {
+                Ok((key, result)) => {
+                    self.lyrics_rx = None;
+                    if self.lyrics_for.as_deref() == Some(key.as_str()) {
+                        self.lyrics = match result {
+                            Ok(Some(l)) => LyricsStatus::Found(std::sync::Arc::new(l)),
+                            Ok(None) => LyricsStatus::None,
+                            Err(e) => LyricsStatus::Failed(e),
+                        };
+                        self.lyrics_line = None;
+                    }
+                }
+                Err(TryRecvError::Disconnected) => self.lyrics_rx = None,
+                Err(TryRecvError::Empty) => {}
+            }
+        }
+        let Some(id) = self.player.current() else {
+            self.lyrics = LyricsStatus::Idle;
+            self.lyrics_for = None;
+            return;
+        };
+        let key = self.lib.tracks[id].key.clone();
+        if self.lyrics_for.as_deref() == Some(key.as_str()) || !self.wants_lyrics() || self.lyrics_rx.is_some() {
+            return;
+        }
+        self.lyrics_for = Some(key.clone());
+        self.lyrics = LyricsStatus::Loading;
+        let t = &self.lib.tracks[id];
+        let query = lyrics::Query {
+            path: t.path.clone(),
+            title: t.title.clone(),
+            artist: t.artist.clone(),
+            secs: t.secs,
+        };
+        let online = self.lyrics_settings.online && !self.lib.is_demo;
+        let (tx, rx) = std::sync::mpsc::channel();
+        let ctx = self.ctx.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send((key, lyrics::find(&query, online)));
+            ctx.request_repaint();
+        });
+        self.lyrics_rx = Some(rx);
+    }
+
+    /// "Search again": forget what was found (and cached) for this song.
+    pub fn reload_lyrics(&mut self) {
+        if let Some(id) = self.player.current() {
+            let t = &self.lib.tracks[id];
+            lyrics::forget(&lyrics::Query {
+                path: None,
+                title: t.title.clone(),
+                artist: t.artist.clone(),
+                secs: t.secs,
+            });
+        }
+        self.lyrics_for = None;
+        self.lyrics = LyricsStatus::Loading;
     }
 
     // ---- Media keys and keyboard ---------------------------------------------------
@@ -1507,6 +1688,7 @@ impl FinaleApp {
             }
             (false, Key::N) => self.toggle_now_playing(),
             (false, Key::Q) => self.view = if self.view == View::Queue { View::Home } else { View::Queue },
+            (false, Key::Y) => self.view = if self.view == View::Lyrics { View::Home } else { View::Lyrics },
             _ => {}
         }
     }
@@ -1540,6 +1722,7 @@ impl FinaleApp {
             }),
             downloads: self.dl.clone(),
             downloaded: self.downloaded.clone(),
+            lyrics: self.lyrics_settings.clone(),
         }
     }
 
@@ -1598,6 +1781,7 @@ impl eframe::App for FinaleApp {
             self.appearance.ui_scale = zoom;
             self.dirty = true;
         }
+        self.update_lyrics();
         self.sync_now_playing(ctx);
         self.sync_media();
         self.follow_default_device();

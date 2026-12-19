@@ -78,6 +78,8 @@ impl FinaleApp {
         let mut remove_bg = false;
         let mut choose_gif = false;
         let mut sleep: Option<Option<Sleep>> = None;
+        let mut device: Option<Option<String>> = None;
+        let mut refresh_devices = false;
 
         ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             Frame::new().inner_margin(Margin::symmetric(32, 28)).show(ui, |ui| {
@@ -287,6 +289,54 @@ impl FinaleApp {
                     },
                 );
 
+                // ---- Sound output -----------------------------------------------------
+                if self.devices.is_empty() {
+                    self.refresh_devices();
+                }
+                card(ui, "Sound output", "Where Finale plays sound. \u{201C}System default\u{201D} follows Windows when you plug in headphones.", |ui| {
+                    let default = crate::audio::default_device_name().unwrap_or_else(|| "none".to_owned());
+                    if ui.radio(self.output_device.is_none(), format!("System default  ({default})")).clicked() {
+                        device = Some(None);
+                    }
+                    for n in self.devices.clone() {
+                        let on = self.output_device.as_deref() == Some(n.as_str());
+                        if ui.radio(on, &n).clicked() {
+                            device = Some(Some(n));
+                        }
+                    }
+                    if let Some(want) = &self.output_device {
+                        if !self.devices.contains(want) {
+                            ui.label(RichText::new(format!("\u{201C}{want}\u{201D} isn't connected now, so the default plays.")).size(12.5).color(GOLD()));
+                        }
+                    }
+                    ui.horizontal(|ui| {
+                        if ui.button("Refresh list").clicked() {
+                            refresh_devices = true;
+                        }
+                        let now = self.audio.device_name().unwrap_or("nothing");
+                        ui.label(RichText::new(format!("Playing on: {now}")).size(12.5).color(MUTED()));
+                    });
+                });
+
+                // ---- Lyrics -----------------------------------------------------------
+                card(ui, "Lyrics", "Shown on the Lyrics page (Y, or the microphone in the player bar). Time-synced lyrics play karaoke-style.", |ui| {
+                    let mut changed = false;
+                    changed |= ui
+                        .checkbox(&mut self.lyrics_settings.online, "Look lyrics up online (LRCLIB, lrclib.net)")
+                        .changed();
+                    ui.label(
+                        RichText::new("Sends only the song's title, artist and length, while lyrics are on screen. Answers are kept, so each song is looked up once. Lyrics in the song file or a .lrc file next to it are always used first.")
+                            .size(12.0)
+                            .color(MUTED()),
+                    );
+                    changed |= ui
+                        .checkbox(&mut self.lyrics_settings.karaoke, "Show the line being sung on the Now playing display")
+                        .changed();
+                    if changed {
+                        self.mark_dirty();
+                    }
+                });
+
                 // ---- Interface size ---------------------------------------------------
                 card(ui, "Interface size", "Makes everything bigger or smaller. Ctrl + plus / minus works too.", |ui| {
                     let mut scale = self.appearance.ui_scale;
@@ -357,8 +407,13 @@ impl FinaleApp {
                             ("S / R", "Shuffle / repeat"),
                             ("L", "Like the playing song"),
                             ("Q", "Show the queue"),
+                            ("Y", "Show the lyrics"),
                             ("N", "Show the Now playing display"),
                             ("Ctrl + F", "Search"),
+                            ("Ctrl + A", "Select every song in a list"),
+                            ("Ctrl / Shift + click", "Select several songs"),
+                            ("Delete", "Remove selected songs from a playlist or the queue"),
+                            ("Esc", "Clear the selection"),
                         ] {
                             ui.label(RichText::new(k).color(GOLD()).font(FontId::monospace(13.0)));
                             ui.label(RichText::new(what).color(TEXT()));
@@ -371,6 +426,12 @@ impl FinaleApp {
 
         if restyle {
             self.apply_appearance();
+        }
+        if refresh_devices {
+            self.refresh_devices();
+        }
+        if let Some(d) = device {
+            self.set_output_device(d);
         }
         if choose_bg {
             self.choose_background();

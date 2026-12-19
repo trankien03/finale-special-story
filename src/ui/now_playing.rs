@@ -27,6 +27,7 @@ use crate::anim;
 use crate::app::{FinaleApp, SHORTCUTS, View};
 use crate::art::{self, Cover};
 use crate::data::fmt_time;
+use crate::lyrics::Lyrics;
 use crate::state::{Animation, Effects, NowPlayingSettings};
 use crate::theme::*;
 
@@ -116,6 +117,8 @@ pub struct NpModel {
     duration: f32,
     /// Your GIF, once decoded.
     pub anim: Option<anim::Animation>,
+    /// Time-synced lyrics, for the karaoke line (when that's turned on).
+    lyrics: Option<Arc<Lyrics>>,
     main_window: isize,
 
     // ---- Animation state, moved on by whichever window draws the card ----
@@ -143,6 +146,7 @@ impl Default for NpModel {
             synced: Instant::now(),
             duration: 0.0,
             anim: None,
+            lyrics: None,
             main_window: 0,
             clock: 0.0,
             energy: 0.0,
@@ -311,6 +315,7 @@ impl NpModel {
         self.paint_animation(&p, anim_rect);
         let fx = 0.35 + 0.65 * self.energy;
         paint_effects(&p.with_clip_rect(full.shrink(3.0)), full.shrink(6.0), anim_rect, self.np.effects, t, fx);
+        self.paint_karaoke_line(&p, anim_rect);
 
         // ---- Song info and controls -------------------------------------------------
         if self.np.show_info {
@@ -477,6 +482,29 @@ impl NpModel {
         });
     }
 
+    /// The line being sung, over the bottom of the animation, filling in as
+    /// it's sung; the next line under it.
+    fn paint_karaoke_line(&self, p: &Painter, anim: Rect) {
+        let Some(l) = &self.lyrics else { return };
+        let t = self.shown_elapsed();
+        let Some(i) = l.current(t) else { return };
+        let width = (anim.width() - 20.0).max(60.0);
+        let text = if l.lines[i].text.is_empty() { "\u{266A}" } else { l.lines[i].text.as_str() };
+        let g = super::lyrics::centered_galley(p, text, 16.5, width, TEXT());
+        let next = l.lines.get(i + 1).map(|n| n.text.as_str()).filter(|s| !s.is_empty());
+        let ng = next.map(|n| super::lyrics::centered_galley(p, n, 12.0, width, MUTED()));
+        let h = g.size().y + ng.as_ref().map_or(0.0, |n| n.size().y + 4.0) + 14.0;
+        let band = Rect::from_min_max(pos2(anim.left() + 4.0, anim.bottom() - h), pos2(anim.right() - 4.0, anim.bottom() - 2.0));
+        p.rect_filled(band, CornerRadius::same(10), BG().gamma_multiply(0.62));
+        let pos = pos2(band.center().x, band.top() + 7.0);
+        // A soft shadow keeps it readable on any picture.
+        p.galley_with_override_text_color(pos + vec2(1.0, 1.5), g.clone(), Color32::from_black_alpha(160));
+        super::lyrics::paint_karaoke(p, &g, pos, l.progress(i, t), TEXT().gamma_multiply(0.7), SAKURA);
+        if let Some(ng) = ng {
+            p.galley_with_override_text_color(pos2(band.center().x, pos.y + g.size().y + 4.0), ng, MUTED());
+        }
+    }
+
     fn paint_animation(&self, p: &Painter, rect: Rect) {
         let t = self.clock as f32;
         let energy = self.energy;
@@ -621,8 +649,18 @@ impl FinaleApp {
             None => ("Nothing playing".to_owned(), String::new()),
         };
         let cover = current.map(|id| self.lib.track_cover(id));
+        let lyrics = match &self.lyrics {
+            crate::app::LyricsStatus::Found(l) if l.synced && self.lyrics_settings.karaoke => Some(l.clone()),
+            _ => None,
+        };
+        let lyrics_changed = match (&m.lyrics, &lyrics) {
+            (Some(a), Some(b)) => !Arc::ptr_eq(a, b),
+            (None, None) => false,
+            _ => true,
+        };
         // The pop-out only redraws by itself while it moves: wake it for news.
-        let news = m.title != title || m.playing != self.player.playing || m.np != self.np || m.cover != cover;
+        let news = m.title != title || m.playing != self.player.playing || m.np != self.np || m.cover != cover || lyrics_changed;
+        m.lyrics = lyrics;
         m.np = self.np.clone();
         m.title = title;
         m.artist = artist;

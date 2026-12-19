@@ -35,23 +35,223 @@ fn non_empty(s: Option<&str>) -> Option<&str> {
     s.map(str::trim).filter(|s| !s.is_empty())
 }
 
-/// The best title / artist / album we can make from `r`.
+/// The best title / artist / album we can make from `r`. Several singers
+/// become "A, B, C": the main artists ("A, B", "A × B", "A & B"), then
+/// featured ones ("feat. C", "ft. C", "with C"). A cover is credited to
+/// whoever sings it ("cover by D", or the channel), with " (Cover)" added
+/// to the title.
 pub fn song_meta(r: &Raw) -> SongMeta {
     let uploader = non_empty(r.uploader).map(clean_uploader).filter(|s| !s.is_empty());
     let album = non_empty(r.album).map(str::to_owned);
+    let fallback = || non_empty(r.artist).map(str::to_owned).or(uploader.clone());
 
     if let Some(track) = non_empty(r.track) {
-        let artist = non_empty(r.artist).map(str::to_owned).or(uploader).unwrap_or_else(|| UNKNOWN_ARTIST.to_owned());
-        return SongMeta { title: track.to_owned(), artist, album };
+        let (title, credits) = take_credits(track);
+        let artist = credit(fallback(), &credits, uploader.as_deref());
+        return SongMeta { title: credits.titled(&title), artist, album };
     }
 
     let cleaned = strip_junk(r.title);
     let cleaned = if cleaned.is_empty() { r.title.trim().to_owned() } else { cleaned };
-    if let Some((artist, title)) = split_artist_title(&cleaned, uploader.as_deref()) {
-        return SongMeta { title: unquote(&title), artist, album };
+    let (cleaned, credits) = take_credits(&cleaned);
+    // "Song / Singer【歌ってみた】": for a cover the right side is who sings.
+    let split = match (credits.cover.is_some(), cleaned.find(" / ").or_else(|| cleaned.find('／'))) {
+        (true, Some(i)) if !cleaned.contains(" - ") => {
+            let sep = if cleaned[i..].starts_with(" / ") { 3 } else { '／'.len_utf8() };
+            let (title, singer) = (cleaned[..i].trim(), cleaned[i + sep..].trim());
+            (!title.is_empty() && !singer.is_empty()).then(|| (singer.to_owned(), title.to_owned()))
+        }
+        _ => split_artist_title(&cleaned, uploader.as_deref()),
+    };
+    let (main, title) = match split {
+        Some((artist, title)) => (Some(artist), title),
+        None => (fallback(), cleaned),
+    };
+    let artist = credit(main, &credits, uploader.as_deref());
+    SongMeta { title: credits.titled(&unquote(&title)), artist, album }
+}
+
+/// Featured singers and covers read out of a title.
+#[derive(Default, Debug, PartialEq)]
+struct Credits {
+    featured: Vec<String>,
+    /// It's a cover; by whom, when the title says.
+    cover: Option<Option<String>>,
+}
+
+impl Credits {
+    fn titled(&self, title: &str) -> String {
+        let title = title.trim();
+        if self.cover.is_some() && !title.to_lowercase().contains("cover") { format!("{title} (Cover)") } else { title.to_owned() }
     }
-    let artist = non_empty(r.artist).map(str::to_owned).or(uploader).unwrap_or_else(|| UNKNOWN_ARTIST.to_owned());
-    SongMeta { title: unquote(&cleaned), artist, album }
+}
+
+/// What a bracketed part ("feat. X", "Cover by Y", "歌ってみた", "prod. Z") says.
+enum Credit {
+    Featuring(String),
+    Cover(Option<String>),
+    Producer,
+}
+
+/// `text` without an ASCII prefix `p` (any case), if it starts with it.
+fn strip_prefix_ci<'a>(text: &'a str, p: &str) -> Option<&'a str> {
+    let head = text.get(..p.len())?;
+    head.eq_ignore_ascii_case(p).then(|| &text[p.len()..])
+}
+
+/// Where an ASCII `needle` (any case) is in `text`.
+fn find_ci(text: &str, needle: &str) -> Option<usize> {
+    let n = needle.len();
+    (0..=text.len().saturating_sub(n))
+        .find(|&i| text.is_char_boundary(i) && text.get(i..i + n).is_some_and(|w| w.eq_ignore_ascii_case(needle)))
+}
+
+fn read_credit(text: &str) -> Option<Credit> {
+    let t = text.trim();
+    for p in ["feat.", "feat ", "ft.", "ft ", "featuring ", "with "] {
+        if let Some(rest) = strip_prefix_ci(t, p) {
+            return Some(Credit::Featuring(rest.trim().to_owned()));
+        }
+    }
+    for p in ["covered by ", "cover by ", "cover:", "cover by:"] {
+        if let Some(i) = find_ci(t, p) {
+            let by = t[i + p.len()..].trim();
+            return Some(Credit::Cover((!by.is_empty()).then(|| by.to_owned())));
+        }
+    }
+    let lower = t.to_lowercase();
+    let cover_word = lower.split(|c: char| !c.is_alphanumeric()).any(|w| w == "cover" || w == "covered");
+    if cover_word || t.contains("歌ってみた") || t.contains("カバー") || t.contains("翻唱") {
+        return Some(Credit::Cover(None));
+    }
+    if ["prod.", "prod ", "produced by"].iter().any(|p| strip_prefix_ci(t, p).is_some()) {
+        return Some(Credit::Producer);
+    }
+    None
+}
+
+/// Where a run of names after "feat." / "cover by" ends.
+fn names_end(s: &str) -> usize {
+    [" - ", " – ", " — ", "- ", "「", "『", " / ", "／", " | ", "(", "[", "【"]
+        .iter()
+        .filter_map(|stop| s.find(stop))
+        .min()
+        .unwrap_or(s.len())
+}
+
+/// Take credits out of a title: bracketed ones ("(feat. X)", "[Cover by Y]",
+/// "【歌ってみた】"), then ones written inline ("A feat. B - Song",
+/// "Song cover by C"). Producer credits are dropped.
+fn take_credits(title: &str) -> (String, Credits) {
+    let mut credits = Credits::default();
+    let apply = |c: Credit, credits: &mut Credits| match c {
+        Credit::Featuring(n) => credits.featured.extend(split_featured(&n)),
+        Credit::Cover(by) => {
+            if credits.cover.as_ref().is_none_or(|b| b.is_none()) {
+                credits.cover = Some(by);
+            }
+        }
+        Credit::Producer => {}
+    };
+
+    // Brackets.
+    let mut out = String::new();
+    let mut rest = title;
+    loop {
+        let open = rest.char_indices().find(|&(_, c)| matches!(c, '(' | '[' | '【' | '（'));
+        let Some((i, c)) = open else {
+            out.push_str(rest);
+            break;
+        };
+        let close = match c {
+            '(' => ')',
+            '[' => ']',
+            '【' => '】',
+            _ => '）',
+        };
+        let inner_start = i + c.len_utf8();
+        match rest[inner_start..].find(close) {
+            Some(j) => {
+                let inner = &rest[inner_start..inner_start + j];
+                let after = inner_start + j + close.len_utf8();
+                match read_credit(inner) {
+                    Some(credit) => {
+                        apply(credit, &mut credits);
+                        out.push_str(&rest[..i]);
+                        out.push(' ');
+                    }
+                    None => out.push_str(&rest[..after]),
+                }
+                rest = &rest[after..];
+            }
+            None => {
+                out.push_str(rest);
+                break;
+            }
+        }
+    }
+
+    // Inline: "A feat. B - Song", "Song ft. B", "Song cover by C".
+    for word in [" feat. ", " feat ", " ft. ", " ft ", " featuring ", " covered by ", " cover by "] {
+        while let Some(i) = find_ci(&out, word) {
+            let names_at = i + word.len();
+            let end = names_at + names_end(&out[names_at..]);
+            let names = out[names_at..end].trim().trim_end_matches(['-', '–', '—']).trim().to_owned();
+            let credit = if word.contains("cover") { Credit::Cover(Some(names)) } else { Credit::Featuring(names) };
+            apply(credit, &mut credits);
+            out.replace_range(i..end, if end < out.len() { " " } else { "" });
+        }
+    }
+    for marker in ["歌ってみた", "翻唱"] {
+        if out.contains(marker) {
+            out = out.replace(marker, " ");
+            apply(Credit::Cover(None), &mut credits);
+        }
+    }
+    let out = out.split_whitespace().collect::<Vec<_>>().join(" ");
+    (out.trim_matches(|c: char| c.is_whitespace() || c == '-' || c == '|').to_owned(), credits)
+}
+
+/// Featured singers: "B & C", "B, C", "B and C", "B × C".
+fn split_featured(s: &str) -> Vec<String> {
+    let mut names = vec![s.to_owned()];
+    for sep in [",", "，", "、", " & ", " and ", " × ", " x ", " / "] {
+        names = names.iter().flat_map(|n| n.split(sep).map(str::to_owned).collect::<Vec<_>>()).collect();
+    }
+    names.into_iter().map(|n| n.trim().to_owned()).filter(|n| !n.is_empty()).collect()
+}
+
+/// Main artists: "A, B", "A × B", "A x B", and "A & B" unless that's the
+/// channel's own name (a band like "Simon & Garfunkel").
+fn split_main(s: &str, uploader: Option<&str>) -> Vec<String> {
+    let mut names = crate::data::split_artists(s);
+    names = names.iter().flat_map(|n| n.split(" x ").map(str::to_owned).collect::<Vec<_>>()).collect();
+    let is_channel = |n: &str| uploader.is_some_and(|u| normalize(u) == normalize(n));
+    names
+        .into_iter()
+        .flat_map(|n| if n.contains(" & ") && !is_channel(&n) { n.split(" & ").map(str::to_owned).collect() } else { vec![n] })
+        .map(|n| n.trim().to_owned())
+        .filter(|n| !n.is_empty())
+        .collect()
+}
+
+/// The artist credit: main artists (or, for a cover, who sings it) and then
+/// featured ones, without repeats, as "A, B, C".
+fn credit(main: Option<String>, credits: &Credits, uploader: Option<&str>) -> String {
+    let main = match &credits.cover {
+        // A cover is credited to its singer: named, or the channel that posted it.
+        Some(by) => by.clone().or_else(|| uploader.map(str::to_owned)).or(main),
+        None => main,
+    };
+    let mut names = main.map(|m| split_main(&m, uploader)).unwrap_or_default();
+    names.extend(credits.featured.iter().cloned());
+    let mut out: Vec<String> = Vec::new();
+    for n in names {
+        if !out.iter().any(|o| normalize(o) == normalize(&n)) {
+            out.push(n);
+        }
+    }
+    if out.is_empty() { UNKNOWN_ARTIST.to_owned() } else { out.join(", ") }
 }
 
 /// "'PPPP' feat. Miku" → "PPPP feat. Miku": quotes around the song name
@@ -353,7 +553,7 @@ mod tests {
         let m = meta("Rick Astley - Never Gonna Give You Up (Official Music Video)", "Rick Astley");
         assert_eq!((m.artist.as_str(), m.title.as_str()), ("Rick Astley", "Never Gonna Give You Up"));
         let m = meta("Daft Punk - Get Lucky [Official Audio] ft. Pharrell Williams", "Daft Punk");
-        assert_eq!(m.title, "Get Lucky ft. Pharrell Williams");
+        assert_eq!((m.artist.as_str(), m.title.as_str()), ("Daft Punk, Pharrell Williams", "Get Lucky"));
         let m = meta("LiSA - Gurenge | Official Music Video #shorts", "LiSA Official");
         assert_eq!((m.artist.as_str(), m.title.as_str()), ("LiSA", "Gurenge"));
     }
@@ -361,7 +561,7 @@ mod tests {
     #[test]
     fn keeps_useful_brackets() {
         let m = meta("Artist - Song (feat. Someone) [Remix]", "Artist");
-        assert_eq!(m.title, "Song (feat. Someone) [Remix]");
+        assert_eq!((m.artist.as_str(), m.title.as_str()), ("Artist, Someone", "Song [Remix]"));
         assert_eq!(strip_junk("Song (Live at Budokan)"), "Song (Live at Budokan)");
     }
 
@@ -434,7 +634,8 @@ mod tests {
     #[test]
     fn quotes_and_several_channels() {
         let raw = Raw { title: "TAK - 'PPPP' feat. Hatsune Miku", uploader: Some("TAK"), ..Raw::default() };
-        assert_eq!(song_meta(&raw).title, "PPPP feat. Hatsune Miku");
+        let m = song_meta(&raw);
+        assert_eq!((m.artist.as_str(), m.title.as_str()), ("TAK, Hatsune Miku", "PPPP"));
         assert_eq!(unquote("\u{201C}Song\u{201D}"), "Song");
         assert_eq!(unquote("Don't Stop"), "Don't Stop");
         assert_eq!(unquote("'90s Love"), "'90s Love");
@@ -450,13 +651,53 @@ mod tests {
             ..Raw::default()
         };
         let m = song_meta(&raw);
-        assert_eq!((m.artist.as_str(), m.title.as_str()), ("Aiobahn +81 feat. ななひら & P丸様。", "天天天国地獄国"));
+        assert_eq!((m.artist.as_str(), m.title.as_str()), ("Aiobahn +81, ななひら, P丸様。", "天天天国地獄国"));
         // Dashes used like brackets stay in the title.
         let raw = Raw { title: "夜に駆ける -Piano ver.-", uploader: Some("Someone"), ..Raw::default() };
         let m = song_meta(&raw);
         assert_eq!((m.artist.as_str(), m.title.as_str()), ("Someone", "夜に駆ける -Piano ver."));
         // Hyphenated words aren't split either.
         assert_eq!(split_artist_title("Spider-Man Theme", Some("Band")), None);
+    }
+
+    #[test]
+    fn several_singers_become_a_list() {
+        let cases = [
+            // (title, channel) → (artist, title)
+            ("Ado × 初音ミク - 唱 (Official Video)", "Ado", "Ado, 初音ミク", "唱"),
+            ("YOASOBI, Ado - Song", "YOASOBI", "YOASOBI, Ado", "Song"),
+            ("Lady Gaga & Bradley Cooper - Shallow", "Lady Gaga", "Lady Gaga, Bradley Cooper", "Shallow"),
+            ("Simon & Garfunkel - The Sound of Silence", "Simon & Garfunkel", "Simon & Garfunkel", "The Sound of Silence"),
+            ("Marshmello feat. Bastille - Happier", "Marshmello", "Marshmello, Bastille", "Happier"),
+            ("Song Title (feat. B & C)", "A", "A, B, C", "Song Title"),
+            ("A - Song (with B) (prod. Z)", "A", "A, B", "Song"),
+            ("A - Song featuring B, C", "A", "A, B, C", "Song"),
+        ];
+        for (title, channel, artist, song) in cases {
+            let m = meta(title, channel);
+            assert_eq!((m.artist.as_str(), m.title.as_str()), (artist, song), "{title}");
+        }
+    }
+
+    #[test]
+    fn covers_are_credited_to_the_singer() {
+        let cases = [
+            ("YOASOBI - アイドル (Cover by Ado)", "Some Channel", "Ado", "アイドル (Cover)"),
+            ("Ed Sheeran - Shape of You | cover by J.Fla", "J.Fla", "J.Fla", "Shape of You (Cover)"),
+            ("ドライフラワー / まふまふ【歌ってみた】", "まふまふ", "まふまふ", "ドライフラワー (Cover)"),
+            ("【歌ってみた】ドライフラワー / 優里 covered by そらる", "そらる", "そらる", "ドライフラワー (Cover)"),
+            ("Bad Habit (Cover)", "Some Singer", "Some Singer", "Bad Habit (Cover)"),
+        ];
+        for (title, channel, artist, song) in cases {
+            let m = meta(title, channel);
+            assert_eq!((m.artist.as_str(), m.title.as_str()), (artist, song), "{title}");
+        }
+    }
+
+    #[test]
+    fn music_details_get_featured_singers_too() {
+        let m = song_meta(&Raw { title: "x", track: Some("Song (feat. Cee)"), artist: Some("A, B"), ..Raw::default() });
+        assert_eq!((m.artist.as_str(), m.title.as_str()), ("A, B, Cee", "Song"));
     }
 
     #[test]

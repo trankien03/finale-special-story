@@ -23,9 +23,9 @@ pub struct Overrides {
     pub artist: Option<String>,
 }
 
-/// The song's details: the site's, cleaned, with your changes. A single
-/// gets its own title as album name, so each song keeps its own picture in
-/// the library (which shows one picture per album).
+/// The song's details: the site's, cleaned, with your changes. No album is
+/// made up when the site doesn't name one (there's no way to know it); the
+/// library shows such a song as a single, with its own picture.
 pub fn final_meta(info: &serde_json::Value, overrides: &Overrides) -> SongMeta {
     let mut m = song_meta(&raw_of(info));
     if let Some(t) = overrides.title.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
@@ -33,9 +33,6 @@ pub fn final_meta(info: &serde_json::Value, overrides: &Overrides) -> SongMeta {
     }
     if let Some(a) = overrides.artist.as_deref().map(str::trim).filter(|a| !a.is_empty()) {
         m.artist = a.to_owned();
-    }
-    if m.album.is_none() {
-        m.album = Some(m.title.clone());
     }
     m
 }
@@ -78,8 +75,8 @@ pub fn write_tags(path: &Path, meta: &SongMeta, cover: Option<Vec<u8>>, source_u
     tag.set_artist(meta.artist.clone());
     if let Some(album) = &meta.album {
         tag.set_album(album.clone());
+        tag.insert_text(ItemKey::AlbumArtist, meta.artist.clone());
     }
-    tag.insert_text(ItemKey::AlbumArtist, meta.artist.clone());
     tag.set_comment(format!("Downloaded with Finale from {source_url}"));
     if let Some(bytes) = cover {
         tag.remove_picture_type(PictureType::CoverFront);
@@ -139,11 +136,14 @@ mod tests {
     }
 
     #[test]
-    fn singles_get_their_own_album_and_your_names_win() {
+    fn no_album_is_made_up_and_your_names_win() {
         let info: serde_json::Value =
             serde_json::from_str(r#"{"title":"Band - Song (Official Video)","uploader":"Band"}"#).unwrap();
         let m = final_meta(&info, &Overrides::default());
-        assert_eq!((m.artist.as_str(), m.title.as_str(), m.album.as_deref()), ("Band", "Song", Some("Song")));
+        assert_eq!((m.artist.as_str(), m.title.as_str(), m.album.as_deref()), ("Band", "Song", None));
+        let with_album: serde_json::Value =
+            serde_json::from_str(r#"{"title":"x","track":"Song","artist":"Band","album":"Real Album"}"#).unwrap();
+        assert_eq!(final_meta(&with_album, &Overrides::default()).album.as_deref(), Some("Real Album"));
         let m = final_meta(&info, &Overrides { title: Some("  My Name ".into()), artist: Some(String::new()) });
         assert_eq!((m.artist.as_str(), m.title.as_str()), ("Band", "My Name"));
     }
@@ -164,12 +164,14 @@ mod tests {
 
         let (path, meta) = finish(&d, &Overrides::default(), &music, "https://example.com/x").unwrap();
         assert_eq!(path, music.join("YOASOBI - アイドル.wav"));
-        assert_eq!(meta.album.as_deref(), Some("アイドル"));
+        assert_eq!(meta.album, None, "no album tag written");
         assert!(!audio.exists(), "moved out of the work folder");
 
         // The library reads back what was written, picture included.
         let t = crate::scan::read_track(&path, &mut HashSet::new());
+        // The library shows it as a single with its own picture.
         assert_eq!((t.title.as_str(), t.artist.as_str(), t.album.as_str()), ("アイドル", "YOASOBI", "アイドル"));
+        assert!(t.album_key.starts_with("single|"), "{}", t.album_key);
         let cover = t.cover.expect("cover embedded");
         let [w, h] = cover.resolution();
         assert_eq!(w, h);

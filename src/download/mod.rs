@@ -25,6 +25,30 @@ use crate::state::AudioFormat;
 
 /// How many songs download at the same time.
 const WORKERS: usize = 2;
+/// Tries per song before giving up (sites and connections fail now and then).
+pub const ATTEMPTS: u32 = 5;
+/// Seconds to wait before try 2, 3, 4 and 5.
+const RETRY_WAIT: [u64; 4] = [2, 4, 8, 15];
+
+/// Is a failure worth trying again? Not for problems that won't go away
+/// by themselves (a private video, a link no site supports, a full disk).
+pub fn worth_retrying(error: &str) -> bool {
+    const PERMANENT: [&str; 12] = [
+        "Cancelled",
+        "can't download from this link",
+        "is private",
+        "signed-in account",
+        "isn't available",
+        "Nothing was found",
+        "No audio could be found",
+        "isn't installed",
+        "ffmpeg is missing",
+        "Couldn't use the folder",
+        "Couldn't save",
+        "Couldn't find a folder",
+    ];
+    !PERMANENT.iter().any(|p| error.contains(p))
+}
 
 /// One song to download.
 #[derive(Clone, Debug)]
@@ -185,21 +209,43 @@ fn worker(shared: Arc<Shared>, slot: usize, tx: Sender<Event>, ctx: egui::Contex
             continue;
         }
         log::info!("Download {} started: {}", job.id, job.url);
-        let result = match work_root().map(|r| r.join(job.id.to_string())) {
-            None => Err("Couldn't find a folder to download into".to_owned()),
-            Some(work) => {
-                let _ = std::fs::remove_dir_all(&work);
-                let result = std::fs::create_dir_all(&work)
-                    .map_err(|e| e.to_string())
-                    .and_then(|_| {
-                        ytdlp::download(&job.tools, &job.url, job.format, &work, &cancelled, &shared.running[slot], |p| {
-                            let _ = tx.send(Event::Phase(job.id, p));
-                            ctx.request_repaint();
+        let mut attempt = 1;
+        let result = loop {
+            let result = match work_root().map(|r| r.join(job.id.to_string())) {
+                None => Err("Couldn't find a folder to download into".to_owned()),
+                Some(work) => {
+                    let _ = std::fs::remove_dir_all(&work);
+                    let result = std::fs::create_dir_all(&work)
+                        .map_err(|e| e.to_string())
+                        .and_then(|_| {
+                            ytdlp::download(&job.tools, &job.url, job.format, &work, &cancelled, &shared.running[slot], |p| {
+                                let _ = tx.send(Event::Phase(job.id, p));
+                                ctx.request_repaint();
+                            })
                         })
-                    })
-                    .and_then(|d| finish::finish(&d, &job.overrides, &job.folder, &job.url));
-                let _ = std::fs::remove_dir_all(&work);
-                result
+                        .and_then(|d| finish::finish(&d, &job.overrides, &job.folder, &job.url));
+                    let _ = std::fs::remove_dir_all(&work);
+                    result
+                }
+            };
+            match result {
+                Err(e) if attempt < ATTEMPTS && worth_retrying(&e) && !cancelled() => {
+                    let wait = RETRY_WAIT[(attempt - 1) as usize];
+                    log::warn!("Download {} try {attempt} of {ATTEMPTS} failed ({e}); trying again in {wait} s", job.id);
+                    attempt += 1;
+                    let _ = tx.send(Event::Phase(job.id, Phase::Retrying { attempt, of: ATTEMPTS }));
+                    ctx.request_repaint();
+                    // Wait, but stop at once if it's cancelled or the app closes.
+                    let until = std::time::Instant::now() + std::time::Duration::from_secs(wait);
+                    while std::time::Instant::now() < until && !cancelled() {
+                        std::thread::sleep(std::time::Duration::from_millis(100));
+                    }
+                    if cancelled() {
+                        break Err("Cancelled".to_owned());
+                    }
+                }
+                Err(e) if attempt > 1 && e != "Cancelled" => break Err(format!("{e} (tried {attempt} times)")),
+                other => break other,
             }
         };
         if shared.shutdown.load(Ordering::Relaxed) {

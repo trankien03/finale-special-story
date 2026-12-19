@@ -116,7 +116,9 @@ pub fn read_track(path: &Path, covered: &mut HashSet<String>) -> ScannedTrack {
     let title = non_empty(tag.and_then(|t| t.title())).unwrap_or_else(|| title_from_filename(path));
     let artist = non_empty(tag.and_then(|t| t.artist())).unwrap_or_else(|| "Unknown Artist".to_owned());
     let folder = album_folder(path);
-    let album = non_empty(tag.and_then(|t| t.album())).unwrap_or_else(|| {
+    let album_tag = non_empty(tag.and_then(|t| t.album()));
+    let has_picture = tagged.iter().flat_map(|t| t.tags()).any(|t| !t.pictures().is_empty());
+    let album = album_tag.clone().unwrap_or_else(|| {
         folder
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
@@ -129,7 +131,15 @@ pub fn read_track(path: &Path, covered: &mut HashSet<String>) -> ScannedTrack {
     let disc = tag.and_then(|t| t.disk()).unwrap_or(1);
     let secs = tagged.as_ref().map(|t| t.properties().duration().as_secs_f64().round() as u32).unwrap_or(0);
 
-    let album_key = format!("{}|{}", album.to_lowercase(), folder.to_string_lossy().to_lowercase());
+    // No album, but a picture of its own (a downloaded song, a single): its
+    // own entry named after the song, so it keeps its picture. Untagged
+    // files without one stay grouped by folder.
+    let (album, album_key) = if album_tag.is_none() && has_picture {
+        (title.clone(), format!("single|{}", path.to_string_lossy().to_lowercase()))
+    } else {
+        let key = format!("{}|{}", album.to_lowercase(), folder.to_string_lossy().to_lowercase());
+        (album, key)
+    };
 
     let mut cover = None;
     if !covered.contains(&album_key) {
@@ -165,7 +175,9 @@ pub fn read_track(path: &Path, covered: &mut HashSet<String>) -> ScannedTrack {
 
 // ---- Tag cache -------------------------------------------------------------------
 
-const CACHE_VERSION: u32 = 1;
+/// Bump when what `read_track` finds changes, so old entries are re-read.
+/// 2: songs without an album but with a picture are singles.
+const CACHE_VERSION: u32 = 2;
 
 #[derive(Serialize, Deserialize, Default)]
 #[serde(default)]

@@ -126,6 +126,29 @@ impl Player {
         }
     }
 
+    /// Remove several upcoming songs (by queue position) at once.
+    pub fn remove_positions(&mut self, positions: &[usize]) {
+        let mut ps: Vec<usize> = positions.to_vec();
+        ps.sort_unstable();
+        ps.dedup();
+        for p in ps.into_iter().rev() {
+            self.remove_at(p);
+        }
+    }
+
+    /// Move the upcoming songs at `positions` together to the gap before
+    /// position `gap` (dragged in the queue), keeping their order.
+    pub fn move_block(&mut self, positions: &[usize], gap: usize) {
+        let ps: Vec<usize> = positions.iter().copied().filter(|&p| p > self.pos && p < self.queue.len()).collect();
+        if ps.is_empty() {
+            return;
+        }
+        let gap = gap.clamp(self.pos + 1, self.queue.len());
+        move_rows(&mut self.queue, &ps, gap);
+        // A manual order beats "play next" bookkeeping.
+        self.pinned = 0;
+    }
+
     /// Move the song at `from` to `to` (both upcoming positions).
     pub fn move_item(&mut self, from: usize, to: usize) {
         let n = self.queue.len();
@@ -297,8 +320,59 @@ impl Player {
     }
 }
 
+/// Move the items at `rows` together to the gap before index `gap`,
+/// keeping their order (the rest keep theirs too).
+pub fn move_rows<T>(v: &mut Vec<T>, rows: &[usize], gap: usize) {
+    let mut rows: Vec<usize> = rows.iter().copied().filter(|&r| r < v.len()).collect();
+    rows.sort_unstable();
+    rows.dedup();
+    if rows.is_empty() {
+        return;
+    }
+    let gap = gap.min(v.len());
+    // Moved items in front of the gap make it shift down.
+    let before = rows.iter().filter(|&&r| r < gap).count();
+    let mut moving = Vec::with_capacity(rows.len());
+    for &r in rows.iter().rev() {
+        moving.push(v.remove(r));
+    }
+    moving.reverse();
+    let at = gap - before;
+    for (k, item) in moving.into_iter().enumerate() {
+        v.insert(at + k, item);
+    }
+}
+
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn rows_move_together_and_keep_their_order() {
+        let mut v: Vec<char> = "abcdef".chars().collect();
+        move_rows(&mut v, &[1, 3], 6); // b, d to the end
+        assert_eq!(v.iter().collect::<String>(), "acefbd");
+        let mut v: Vec<char> = "abcdef".chars().collect();
+        move_rows(&mut v, &[4, 5], 1); // e, f after a
+        assert_eq!(v.iter().collect::<String>(), "aefbcd");
+        let mut v: Vec<char> = "abcdef".chars().collect();
+        move_rows(&mut v, &[2], 2); // dropped where it was
+        assert_eq!(v.iter().collect::<String>(), "abcdef");
+        move_rows(&mut v, &[0, 9], 3); // out-of-range rows are ignored
+        assert_eq!(v.iter().collect::<String>(), "bcadef");
+    }
+
+    #[test]
+    fn queue_blocks_move_only_after_the_playing_song() {
+        let mut p = Player::new();
+        p.play_list(vec![10, 11, 12, 13, 14], 1);
+        p.move_block(&[0, 3, 4], 2); // 0 is behind the playing song: ignored
+        assert_eq!(p.queue, vec![10, 11, 13, 14, 12]);
+        assert_eq!(p.current(), Some(11));
+        p.remove_positions(&[2, 4, 0]);
+        assert_eq!(p.queue, vec![11, 14]);
+        assert_eq!(p.current(), Some(11));
+    }
+
     use super::*;
 
     fn loaded(n: usize) -> Player {

@@ -185,6 +185,48 @@ const ALBUMS: &[AlbumRow] = &[
     ),
 ];
 
+/// The separate singers in an artist credit: "A, B", "A feat. B", "A × B",
+/// "A; B", "A / B" and "A、B" all name two. Names are trimmed and kept in
+/// order without repeats. ("&" is left alone: bands like "Simon & Garfunkel".)
+pub fn split_artists(credit: &str) -> Vec<String> {
+    const SEPARATORS: [&str; 11] =
+        [",", "，", "、", ";", " / ", " feat. ", " feat ", " ft. ", " featuring ", " × ", " with "];
+    let mut parts = vec![credit.to_owned()];
+    for sep in SEPARATORS {
+        parts = parts
+            .into_iter()
+            .flat_map(|p| {
+                let lower = p.to_lowercase();
+                // Split case-insensitively ("Feat.", "FT.") at the same byte positions.
+                let mut out = Vec::new();
+                let mut start = 0;
+                if lower.len() == p.len() {
+                    let mut from = 0;
+                    while let Some(i) = lower[from..].find(sep) {
+                        let at = from + i;
+                        out.push(p[start..at].to_owned());
+                        start = at + sep.len();
+                        from = start;
+                    }
+                }
+                out.push(p[start..].to_owned());
+                out
+            })
+            .collect();
+    }
+    let mut names: Vec<String> = Vec::new();
+    for n in parts {
+        let n = n.trim().trim_matches(|c: char| c == '(' || c == ')').trim();
+        if !n.is_empty() && !names.iter().any(|m| m.to_lowercase() == n.to_lowercase()) {
+            names.push(n.to_owned());
+        }
+    }
+    if names.is_empty() {
+        names.push(credit.trim().to_owned());
+    }
+    names
+}
+
 pub fn fnv1a(s: &str) -> u32 {
     let mut h: u32 = 0x811C_9DC5;
     for b in s.bytes() {
@@ -366,14 +408,16 @@ impl Library {
         let mut out: Vec<Artist> = Vec::new();
         for id in self.visible_ids() {
             let t = &self.tracks[id];
-            let k = t.artist.to_lowercase();
-            let i = *index.entry(k).or_insert_with(|| {
-                out.push(Artist { name: t.artist.clone(), tracks: Vec::new(), albums: Vec::new() });
-                out.len() - 1
-            });
-            out[i].tracks.push(id);
-            if !out[i].albums.contains(&t.album) {
-                out[i].albums.push(t.album);
+            // A song by "A, B" is listed under both.
+            for name in split_artists(&t.artist) {
+                let i = *index.entry(name.to_lowercase()).or_insert_with(|| {
+                    out.push(Artist { name: name.clone(), tracks: Vec::new(), albums: Vec::new() });
+                    out.len() - 1
+                });
+                out[i].tracks.push(id);
+                if !out[i].albums.contains(&t.album) {
+                    out[i].albums.push(t.album);
+                }
             }
         }
         out.sort_by_cached_key(|a| a.name.to_lowercase());
@@ -383,7 +427,11 @@ impl Library {
     /// One artist's songs, grouped by album in album order.
     pub fn artist_tracks(&self, name: &str) -> Vec<usize> {
         let k = name.to_lowercase();
-        let mut ids: Vec<usize> = self.visible_ids().filter(|&i| self.tracks[i].artist.to_lowercase() == k).collect();
+        let by = |i: usize| {
+            let a = &self.tracks[i].artist;
+            a.to_lowercase() == k || split_artists(a).iter().any(|n| n.to_lowercase() == k)
+        };
+        let mut ids: Vec<usize> = self.visible_ids().filter(|&i| by(i)).collect();
         let pos = |i: usize| {
             let t = &self.tracks[i];
             let n = self.albums[t.album].tracks.iter().position(|&x| x == i).unwrap_or(usize::MAX);
@@ -687,6 +735,31 @@ mod tests {
         assert_eq!(artists[0].tracks, vec![0, 1]);
         assert_eq!(artists[0].albums, vec![0, 1]);
         assert_eq!(lib.artist_tracks("ANN"), vec![0, 1]);
+    }
+
+    #[test]
+    fn songs_with_several_singers_are_listed_under_each() {
+        let ctx = egui::Context::default();
+        let mut lib = Library::empty_local();
+        lib.merge(&ctx, vec![
+            st("/m/a/1.mp3", "One", "Ann, Bob", "Alpha", "/m/a", 1),
+            st("/m/a/2.mp3", "Two", "Bob feat. Cy", "Alpha", "/m/a", 2),
+            st("/m/a/3.mp3", "Three", "Simon & Garfunkel", "Alpha", "/m/a", 3),
+        ]);
+        let names: Vec<String> = lib.artists().into_iter().map(|a| a.name).collect();
+        assert_eq!(names, ["Ann", "Bob", "Cy", "Simon & Garfunkel"]);
+        assert_eq!(lib.artist_tracks("bob"), vec![0, 1]);
+        assert_eq!(lib.artist_tracks("Ann, Bob"), vec![0], "the whole credit still works");
+    }
+
+    #[test]
+    fn artist_credits_split_into_singers() {
+        assert_eq!(split_artists("Aiobahn +81, ななひら, P丸様。"), ["Aiobahn +81", "ななひら", "P丸様。"]);
+        assert_eq!(split_artists("YOASOBI feat. Ado; Ado"), ["YOASOBI", "Ado"]);
+        assert_eq!(split_artists("A FT. B × C、D / E"), ["A", "B", "C", "D", "E"]);
+        assert_eq!(split_artists("AC/DC"), ["AC/DC"]);
+        assert_eq!(split_artists("Earth Wind & Fire"), ["Earth Wind & Fire"]);
+        assert_eq!(split_artists("  "), [""]);
     }
 
     #[test]

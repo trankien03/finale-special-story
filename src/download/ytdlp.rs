@@ -111,6 +111,8 @@ pub enum Phase {
     Downloading(Progress),
     /// Turning it into M4A / MP3.
     Converting,
+    /// The last try failed; waiting, then try number `attempt` of `of`.
+    Retrying { attempt: u32, of: u32 },
 }
 
 /// The files of one finished download, still in its work folder.

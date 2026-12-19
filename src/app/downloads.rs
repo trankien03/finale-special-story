@@ -485,11 +485,29 @@ pub fn status_text(state: &JobState, format_ext: &str) -> String {
             format!("Downloading  \u{00B7}  {}", parts.join("  \u{00B7}  "))
         }
         JobState::Running(Phase::Converting) => format!("Saving as {}\u{2026}", format_ext.to_uppercase()),
+        JobState::Running(Phase::Retrying { attempt, of }) => {
+            format!("That didn't work, trying again ({attempt} of {of})\u{2026}")
+        }
         JobState::Done(p) => {
             format!("Saved as {}", p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default())
         }
         JobState::Failed(e) => e.clone(),
         JobState::Cancelled => "Cancelled".to_owned(),
+    }
+}
+
+#[cfg(test)]
+mod retry_tests {
+    use crate::download::worth_retrying;
+
+    #[test]
+    fn only_passing_problems_are_retried() {
+        for e in ["Couldn't reach the site. Check your internet connection.", "The site refused the download. Updating the downloader often fixes this.", "something odd: The thing broke"] {
+            assert!(worth_retrying(e), "{e}");
+        }
+        for e in ["Cancelled", "This video is private.", "Finale can't download from this link.", "yt-dlp isn't installed", "Couldn't save the song to D:\\x: denied"] {
+            assert!(!worth_retrying(e), "{e}");
+        }
     }
 }
 
@@ -508,6 +526,10 @@ mod tests {
             "Downloading  \u{00B7}  25%  \u{00B7}  2.0 MB of 8.0 MB  \u{00B7}  1.0 MB/s  \u{00B7}  1:05 left"
         );
         assert_eq!(status_text(&JobState::Running(Phase::Converting), "mp3"), "Saving as MP3\u{2026}");
+        assert_eq!(
+            status_text(&JobState::Running(Phase::Retrying { attempt: 2, of: 5 }), "m4a"),
+            "That didn't work, trying again (2 of 5)\u{2026}"
+        );
         assert_eq!(status_text(&JobState::Done(PathBuf::from("x/A - B.m4a")), "m4a"), "Saved as A - B.m4a");
     }
 }

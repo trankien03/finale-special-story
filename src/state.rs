@@ -35,6 +35,23 @@ pub struct Saved {
     /// Songs downloaded from links: source id ("Youtube:abc123") → file.
     /// Used to spot songs you already downloaded.
     pub downloaded: BTreeMap<String, String>,
+    pub lyrics: LyricsSettings,
+}
+
+/// Lyrics choices.
+#[derive(Serialize, Deserialize, Debug, PartialEq, Clone)]
+#[serde(default)]
+pub struct LyricsSettings {
+    /// Look lyrics up on LRCLIB (lrclib.net) when a song has none of its own.
+    pub online: bool,
+    /// Show the line being sung on the Now playing display.
+    pub karaoke: bool,
+}
+
+impl Default for LyricsSettings {
+    fn default() -> Self {
+        Self { online: true, karaoke: true }
+    }
 }
 
 /// The file type downloads are saved as.
@@ -345,6 +362,7 @@ mod tests {
                 tools_dir: None,
             },
             downloaded: [("Youtube:abc".to_owned(), "D:\\Songs\\A - B.mp3".to_owned())].into_iter().collect(),
+            lyrics: LyricsSettings { online: false, karaoke: true },
         };
         save(&p, &s).unwrap();
         assert_eq!(load(&p), Some(s));

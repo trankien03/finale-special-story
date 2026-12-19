@@ -1314,7 +1314,7 @@ dependencies = [
 
 [[package]]
 name = "finale"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "dirs",
  "eframe",
@@ -1338,7 +1338,7 @@ dependencies = [
 
 [[package]]
 name = "finale-setup"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "dirs",
  "eframe",

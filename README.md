@@ -12,7 +12,7 @@ Until you add music, the app shows a demo library of made-up songs (they have no
 
 ## Install it (Windows)
 
-- **Installer:** run `finale-0.2.1-beta-setup-windows-x64.exe` and choose who it's for:
+- **Installer:** run `finale-0.2.2-beta-setup-windows-x64.exe` and choose who it's for:
   - **Just me:** no admin password; installs to `%LOCALAPPDATA%\Programs\Finale Special Story`
     with shortcuts in your Start menu and on your desktop.
   - **Everyone who uses this PC:** Windows asks for admin permission; installs to
@@ -22,10 +22,10 @@ Until you add music, the app shows a demo library of made-up songs (they have no
   You can pick another folder and turn the shortcuts off. Running the installer again updates
   Finale. To remove it: **Settings › Apps › Finale: Special Story › Uninstall**. Your settings and
   playlists are kept unless you tick "Also delete my settings…"; music files are never deleted.
-- **Silent install** (for scripts): `finale-0.2.1-beta-setup-windows-x64.exe --silent` with
+- **Silent install** (for scripts): `finale-0.2.2-beta-setup-windows-x64.exe --silent` with
   `--all-users` (from an admin prompt), `--dir <folder>`, `--no-desktop`, `--no-start-menu`.
   Remove with `uninstall.exe --uninstall --silent` (add `--all-users` / `--remove-data`).
-- **Portable:** unzip `finale-0.2.1-beta-windows-x64.zip` anywhere and run `finale.exe`.
+- **Portable:** unzip `finale-0.2.2-beta-windows-x64.zip` anywhere and run `finale.exe`.
 
 The beta isn't signed, so Windows may show "Windows protected your PC" the first time: click
 **More info › Run anyway**.
@@ -200,30 +200,6 @@ tag cache (and the download tools) are kept there instead.
 Run the tests with `cargo test`. They decode and play real audio files through the same code the
 app uses (no sound card needed), and read tags and cover art from generated files.
 
-## Graphics and GPU use
-
-Finale only redraws when something on screen changes: 4 times a second while a song plays (for
-the progress bar), 30 times a second while the Now playing animation runs (see **Smoothness**),
-and almost never when paused. The pop-out Now playing window draws on its own schedule, so its
-animation doesn't make the main window redraw too. Measured on a laptop with a 144 Hz monitor (release build, song
-playing):
-
-| | GPU before | GPU now |
-|---|---|---|
-| Playing | 14.9 % | 0.6 % |
-| Playing, Now playing pop-out open | 16.7 % | 1.2 % |
-| Paused | 0.1 % | 0.1 % |
-
-The defaults were picked by measuring:
-
-- **Renderer:** wgpu on DirectX 12, then OpenGL, then Vulkan (last because on some PCs it hangs
-  instead of failing, and a hang can't hand over to the next one).
-- **Graphics card:** the one that drives your main screen. On a laptop with two, using the other
-  card means copying every frame across (the integrated GPU measured 10.2 % against 4.4 % on the
-  discrete one that drives the monitor).
-- **See-through windows** (for the pop-out) cost a little extra, so they're only turned on when
-  the pop-out is in use. Turned on during a session, they take effect after a restart.
-
 ## If the window doesn't appear
 
 The app picks its graphics renderer automatically (see above); if one fails at startup it
@@ -266,10 +242,3 @@ without `--release`) and saved to `%TEMP%\finale-error.log`.
   installer packs `target/release/finale.exe` (or the file named by `FINALE_EXE`), so build the app first.
 - Set `FINALE_VIEW=album|library|search|liked|playlist` to start on a given page.
 - `FINALE_PLAY=1` starts playing (demo songs only); `FINALE_SEARCH=night` opens search with a query.
-
-## Next steps
-
-1. Drag-to-reorder in the queue and playlists; select several songs at once.
-2. Gapless playback, crossfade, equalizer, volume levelling (ReplayGain).
-3. Optionally write edits back into the music file's tags.
-4. Lyrics, mini-player, smart playlists.

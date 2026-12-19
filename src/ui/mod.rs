@@ -3,6 +3,7 @@
 mod cards;
 mod detail;
 mod dialogs;
+mod lyrics;
 mod downloads;
 mod home;
 mod library;
@@ -15,6 +16,7 @@ mod tracklist;
 pub mod widgets;
 
 pub use downloads::DownloadDialog;
+pub use tracklist::{ListMode, Selection};
 pub use now_playing::{SharedNp, lock as lock_np};
 
 use egui::{
@@ -43,6 +45,7 @@ impl FinaleApp {
                     View::Queue => self.queue_view(ui),
                     View::Settings => self.settings_view(ui),
                     View::Downloads => self.downloads_view(ui),
+                    View::Lyrics => self.lyrics_view(ui),
                     View::Liked | View::Album(_) | View::Playlist(_) | View::MyPlaylist(_) | View::Artist => {
                         self.detail_view(ui)
                     }

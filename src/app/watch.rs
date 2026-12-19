@@ -113,14 +113,21 @@ impl FinaleApp {
             A::AddToQueue(ids) => format!("add to queue: {}", self.songs_name(ids)),
             A::AddToPlaylist(p, ids) => format!("add to playlist {}: {}", pl(*p), self.songs_name(ids)),
             A::NewPlaylistWith(ids) => format!("new playlist with {}", self.songs_name(ids)),
-            A::RemoveFromPlaylist { playlist, id } => format!("remove {} from {}", self.song_name(*id), pl(*playlist)),
-            A::RemoveFromQueue(pos) => format!("remove queue item {}", pos + 1),
+            A::RemoveFromPlaylist { playlist, ids } => format!("remove {} from {}", self.songs_name(ids), pl(*playlist)),
+            A::RemoveFromQueue(ps) => format!("remove queue items {:?}", ps.iter().map(|p| p + 1).collect::<Vec<_>>()),
             A::MoveInQueue { from, to } => format!("move queue item {} to {}", from + 1, to + 1),
+            A::MoveQueueRows { positions, gap } => {
+                format!("drag queue items {:?} to before {}", positions.iter().map(|p| p + 1).collect::<Vec<_>>(), gap + 1)
+            }
+            A::MovePlaylistRows { playlist, rows, gap } => {
+                format!("drag rows {:?} of {} to before row {}", rows.iter().map(|r| r + 1).collect::<Vec<_>>(), pl(*playlist), gap + 1)
+            }
             A::ToggleLike(id) => format!("like / unlike {}", self.song_name(*id)),
+            A::SetLiked(ids, like) => format!("{} {}", if *like { "like" } else { "unlike" }, self.songs_name(ids)),
             A::GoToArtist(name) => format!("go to artist \u{201C}{name}\u{201D}"),
             A::GoToAlbum(a) => format!("go to album {}", self.lib.albums.get(*a).map(|a| a.title.as_str()).unwrap_or("?")),
             A::Edit(id) => format!("edit details of {}", self.song_name(*id)),
-            A::RemoveFromLibrary(id) => format!("remove from library: {}", self.song_name(*id)),
+            A::RemoveFromLibrary(ids) => format!("remove from library: {}", self.songs_name(ids)),
         }
     }
 
@@ -135,6 +142,7 @@ impl FinaleApp {
             "muted": self.player.muted,
             "search": self.search,
             "library_tab": self.library_tab,
+            "lyrics": self.lyrics_settings,
         })
     }
 

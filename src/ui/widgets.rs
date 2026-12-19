@@ -40,6 +40,8 @@ pub enum Icon {
     Moon,
     /// An arrow into a tray (downloads).
     Download,
+    /// A microphone (lyrics).
+    Lyrics,
 }
 
 fn line(p: &Painter, pts: &[(f32, f32)], c: Pos2, u: f32, stroke: Stroke) {
@@ -194,6 +196,14 @@ pub fn paint_icon(p: &Painter, icon: Icon, c: Pos2, s: f32, color: Color32) {
                 .collect();
             p.add(Shape::line(pts, st));
         }
+        Icon::Lyrics => {
+            // A microphone: rounded head, cradle, stand.
+            let head = Rect::from_center_size(pos2(c.x, c.y - 0.32 * u), vec2(0.62 * u, 1.0 * u));
+            p.rect_stroke(head, CornerRadius::same((0.31 * u) as u8), st, egui::StrokeKind::Middle);
+            line(p, &[(-0.55, -0.15), (-0.55, 0.05), (-0.3, 0.38), (0.0, 0.45), (0.3, 0.38), (0.55, 0.05), (0.55, -0.15)], c, u, st);
+            line(p, &[(0.0, 0.45), (0.0, 0.85)], c, u, st);
+            line(p, &[(-0.35, 0.85), (0.35, 0.85)], c, u, st);
+        }
         Icon::Download => {
             line(p, &[(0.0, -0.9), (0.0, 0.3)], c, u, st);
             line(p, &[(-0.42, -0.1), (0.0, 0.32), (0.42, -0.1)], c, u, st);
@@ -257,6 +267,7 @@ fn icon_label(icon: Icon) -> &'static str {
         Icon::Disc => "Now playing",
         Icon::Moon => "Sleep timer",
         Icon::Download => "Download",
+        Icon::Lyrics => "Lyrics",
     }
 }
 

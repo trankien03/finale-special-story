@@ -8,6 +8,7 @@ mod audio;
 mod data;
 mod download;
 mod logging;
+mod lyrics;
 mod media;
 mod player;
 mod render;
