@@ -67,6 +67,22 @@ fn swatch(ui: &mut Ui, name: &str, c: &ThemeColors, selected: bool) -> bool {
     resp.clicked()
 }
 
+/// What a see-through card shows behind it, on the app and on the desktop.
+fn card_note(see_through: bool, after_restart: bool, popout: bool) -> &'static str {
+    match (see_through, after_restart, popout) {
+        (true, ..) => "At 0% only the animation, the song and the controls float, on the app or on your desktop.",
+        (false, true, true) => {
+            "At 0% only the animation, the song and the controls float. Restart Finale to let the pop-out window show your desktop behind it."
+        }
+        (false, true, false) => {
+            "At 0% only the animation, the song and the controls float. To see your desktop behind it too, pop it out and restart Finale."
+        }
+        (false, false, _) => {
+            "At 0% only the animation, the song and the controls float. (With this graphics mode the pop-out window can't show the desktop behind it.)"
+        }
+    }
+}
+
 pub fn pct(v: f64, _: std::ops::RangeInclusive<usize>) -> String {
     format!("{:.0}%", v * 100.0)
 }
@@ -202,13 +218,11 @@ impl FinaleApp {
                             .changed();
                         ui.label(RichText::new("Card behind the animation").size(14.0).color(TEXT()));
                         changed |= ui.add(Slider::new(&mut self.np.background, 0.0..=1.0).custom_formatter(pct)).changed();
-                        let note = if crate::render::transparent_after_restart() && self.np.popout {
-                            "At 0% only the animation, the song and the controls float. Restart Finale to let the pop-out window show your desktop behind it."
-                        } else if crate::render::transparent_windows() {
-                            "At 0% only the animation, the song and the controls float, on the app or on your desktop."
-                        } else {
-                            "At 0% only the animation, the song and the controls float. (With this graphics mode the pop-out window can't show the desktop behind it.)"
-                        };
+                        let note = card_note(
+                            crate::render::transparent_windows(),
+                            crate::render::transparent_after_restart(),
+                            self.np.popout,
+                        );
                         ui.label(RichText::new(note).size(12.0).color(MUTED()));
                         ui.add_space(4.0);
                         ui.label(RichText::new("Effects").size(14.0).color(TEXT()));
@@ -325,7 +339,7 @@ impl FinaleApp {
                         .checkbox(&mut self.lyrics_settings.online, "Look lyrics up online (LRCLIB, lrclib.net)")
                         .changed();
                     ui.label(
-                        RichText::new("Sends only the song's title, artist and length, while lyrics are on screen. Answers are kept, so each song is looked up once. Lyrics in the song file or a .lrc file next to it are always used first.")
+                        RichText::new("Sends only the song's title and first artist, while lyrics are on screen. Answers are kept, so each song is looked up once. Lyrics in the song file or a .lrc file next to it are always used first.")
                             .size(12.0)
                             .color(MUTED()),
                     );
@@ -447,6 +461,25 @@ impl FinaleApp {
         }
         if self.sleep.is_some() {
             ui.ctx().request_repaint_after(Duration::from_secs(1));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_card_note_says_when_the_desktop_can_show() {
+        assert!(card_note(true, false, true).contains("on your desktop"));
+        assert!(card_note(false, true, true).contains("Restart Finale to let"));
+        // Docked: it can be see-through, it just isn't yet.
+        let docked = card_note(false, true, false);
+        assert!(docked.contains("pop it out and restart") && !docked.contains("can't"), "{docked}");
+        // OpenGL / Vulkan: a restart won't help.
+        for popout in [false, true] {
+            let never = card_note(false, false, popout);
+            assert!(never.contains("can't") && !never.to_lowercase().contains("restart"), "{never}");
         }
     }
 }

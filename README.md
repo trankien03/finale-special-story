@@ -2,15 +2,23 @@
 
 <img src="assets/icon-512.png" width="96" alt="Finale icon: a music note over a starry galaxy">
 
-A desktop music player for your own music, written in Rust with
-[egui/eframe](https://github.com/emilk/egui).
+A desktop music player for your own music, with karaoke lyrics, downloads from links and an
+anime-style Now playing display. Written in Rust with [egui/eframe](https://github.com/emilk/egui).
 
-**v0.2: it plays real audio.** Add folders or files from your computer and listen to them.
+![Home page with a song playing](docs/home.png)
+
+- **Your music:** add folders or files; albums, artists, playlists, likes and search
+- **[Lyrics and karaoke](#lyrics-and-karaoke):** time-synced lyrics that fill in as they're sung
+- **[Download from a link](#download-from-a-link):** YouTube, SoundCloud, Bandcamp and more, whole playlists too
+- **[Now playing display](#now-playing-display):** a floating card with petals, vinyl or your own GIF, also on your desktop
+- **[Select and drag](#select-several-songs-and-drag-to-reorder):** act on many songs at once, drag to reorder
+- **[Make it yours](#make-it-yours-settings):** themes, background picture, sound output, sleep timer
+
 Until you add music, the app shows a demo library of made-up songs (they have no audio).
 
-![Home](docs/home.png)
-
 ## Install it (Windows)
+
+<img src="docs/installer.png" width="420" alt="The installer, with Just me and Everyone who uses this PC">
 
 - **Installer:** run `finale-0.2.2-beta-setup-windows-x64.exe` and choose who it's for:
   - **Just me:** no admin password; installs to `%LOCALAPPDATA%\Programs\Finale Special Story`
@@ -56,14 +64,20 @@ The first build takes a few minutes. Later builds are fast.
 
 Plays: **mp3, flac, ogg (vorbis), wav, m4a (AAC and ALAC), aiff**.
 Song titles, artists, albums, track numbers, years and cover art come from the file's tags.
-Untagged files are named after the file and grouped by folder. Songs are grouped into albums
-by album name + folder, so two different albums called "Greatest Hits" stay separate and
-"Disc 1 / Disc 2" subfolders stay together.
+Songs are grouped into albums by album name + folder, so two different albums called "Greatest
+Hits" stay separate and "Disc 1 / Disc 2" subfolders stay together. A song with no album but with
+its own picture is shown as a single, with that picture. Files with no tags at all are named after
+the file and grouped by folder.
+
+**Songs by several artists** are listed under each of them: `A, B`, `A feat. B`, `A × B`, `A; B` and
+`A / B` all count as two artists. `&` is left alone, so "Simon & Garfunkel" stays one.
 
 ## Download from a link
 
+![Download from link window](docs/download.png)
+
 Click **Download from link** (sidebar, under ADD MUSIC), or just press **Ctrl+V** with a link
-anywhere in Finale.
+anywhere in Finale. The link is looked up right away.
 
 - Works with **YouTube, YouTube Music, SoundCloud, Bandcamp** and the many other sites
   [yt-dlp](https://github.com/yt-dlp/yt-dlp) supports. Spotify can't be downloaded from.
@@ -73,19 +87,34 @@ anywhere in Finale.
 - **Already have it?** Each song is checked against your library (same title, and the same artist
   or the same length) and against what you downloaded before. Those are marked *In library* /
   *Downloaded before* and left unticked. Untick **Skip songs I already have** to get them anyway.
-- **Named and pictured automatically**: files are saved as `Artist - Title.m4a`, with the junk
-  taken out of video titles ("(Official Video)", "[MV]", "| Lyrics" and so on). The site's album
-  picture is used when it has one, otherwise the video thumbnail cut to a square. Title, artist,
-  album and picture are written into the file, so they show up in other players too. For a single
-  song you can change the title and artist before downloading.
 - **Pick a playlist** to add the songs to, or **New playlist…** right in the same window (for a
   playlist link the name is filled in for you). Songs you already have go into that playlist from
   your library instead of being downloaded again.
 - **Pick the folder** (default `Music\Finale`) and **M4A** (best quality; YouTube's audio is kept
   as it is) or **MP3**. Finale remembers your choices.
+- **Failed downloads are retried by themselves**: up to 5 tries, waiting 2, 4, 8 and 15 seconds in
+  between. Problems that won't go away (a private or removed video, a full disk) stop right away
+  and say why.
 - The **Downloads** page (sidebar) shows each song's progress, speed and time left, with Cancel,
   Try again, Show in folder and Play. Two songs download at a time. **Update downloader** fetches
   a newer yt-dlp when a site stops working.
+
+### Names, artists and pictures
+
+Files are saved as `Artist - Title.m4a`. Title, artists and picture are written into the file, so
+they show up in other players too, and for a single song you can change the title and artist first.
+
+| The video is called | You get |
+|---|---|
+| `A - Song (Official Video)` | A · Song |
+| `A feat. B & C - Song`, `A - Song (ft. B, C)` | A, B, C · Song |
+| `A × B - Song`, `A, B - Song` | A, B · Song |
+| `A - Song (Cover by D)`, or `【歌ってみた】Song` on D's channel | D · Song (Cover) |
+
+The picture is the site's album art when it has one, otherwise the video thumbnail cut to a square.
+The album is only filled in when the site names one.
+
+### The two tools it needs
 
 Downloads need two free tools: **yt-dlp** and **ffmpeg**. The first time, Finale offers to fetch
 them from their official GitHub release pages (about 116 MB, once), checks each against its
@@ -96,27 +125,83 @@ when either is installed.
 
 Only download music you have the right to keep.
 
-## What works
+## Play and organize
+
+![An album playing](docs/album-playing.png)
+
+**The player bar** keeps everything on one row: the song (each artist is a link to their page) and
+its heart, the playback buttons, the seek bar, then queue, lyrics, Now playing display, sound output
+and volume. In a narrow window the seek bar becomes a thin line along the bar's top edge.
 
 - **Playback**: play/pause, previous/next (previous restarts the song after 3 s), seek, volume, mute,
-  shuffle, repeat (off/all/one), queue position, automatic next song, skips files that can't be played
+  shuffle, repeat (off/all/one), automatic next song, skips files that can't be played
 - **Library**: Home (recently added, your playlists, recently played), Library (All / Albums / Artists /
-  Songs A-Z / Playlists), Search by song / artist / album, album and artist pages, Liked Songs
+  Songs / Playlists), [Search](docs/search.png) by song / artist / album, album and artist pages, Liked Songs
 - **Right-click any song**: Play next, Add to queue, Add to playlist, Like, Go to artist / album,
   **Edit details** (title, artist, picture; optionally the picture for the whole album) and
   **Remove from library**. Edits are stored by Finale; your music files are never changed. A removed
   song comes back if you add its file or folder again.
-- **Queue**: see what plays now and next (sidebar, `Q`, or the list button in the player bar); jump to
-  a song, move it up/down or remove it with right-click, clear what's left
-- **Playlists**: create (sidebar or Library), add songs from the right-click menu, rename, delete;
-  saved between runs
+- **Queue**: what plays now and next (sidebar, `Q`, or the list button in the player bar); jump to
+  a song, reorder it, or clear what's left
+- **Playlists**: create (sidebar or Library), add songs, reorder, rename, delete; saved between runs
 - **Media keys** and the Windows media overlay (title, artist, cover, play/pause/next/previous)
-- **Sound output**: the speaker button in the player bar picks a device; "System default" follows
-  Windows when the default changes (for example when headphones are plugged in)
 - **Fast start**: tags and covers are cached, so unchanged files aren't read again
 - **Big libraries**: song lists only draw the rows you can see, so thousands of songs scroll smoothly
 
+### Select several songs and drag to reorder
+
+![Three songs selected in a playlist](docs/playlist.png)
+
+- **Click** a song to select it, **Ctrl+click** to add or take out one, **Shift+click** for a range,
+  **Ctrl+A** for the whole list, **Esc** to clear. Double-click a song, or click its number, to play it.
+- **Right-click the selection** for one menu for all of them: Play next, Add to queue, Add to
+  playlist, Like, or remove from the playlist, the queue or the library.
+- **Delete** takes the selected songs out of a playlist or the queue. It never deletes files.
+- **Drag** songs to a new place in the queue and in your playlists, several at once if they're
+  selected. A line shows where they'll land.
+
+![Dragging a song in the queue](docs/queue.png)
+
+## Lyrics and karaoke
+
+![The Lyrics page, with the current line filling in](docs/lyrics.png)
+
+Press `Y` or the microphone in the player bar. Time-synced lyrics follow the song and the line being
+sung fills in as it goes, word by word if the lyrics have word timings. **Click a line** to jump
+there. Scroll by hand and it stops following for a few seconds. Lyrics without timing are shown as
+plain text.
+
+Finale looks in this order, and **Search again** starts over:
+
+1. a `.lrc` file next to the song with the same name (`Song.m4a` → `Song.lrc`), so you can use your own
+2. lyrics stored in the song file
+3. [LRCLIB](https://lrclib.net), a free, open lyrics database
+
+The online search sends only the song's title and first artist, only while lyrics are on screen, and
+the answer is kept so each song is looked up once. Turn it off in **Settings › Lyrics**.
+
+The line being sung also shows on the Now playing display (same place in Settings to turn it off).
+
+## Now playing display
+
+<img src="docs/now-playing.png" width="320" alt="The Now playing card with a spinning record, petals and a karaoke line">
+
+An anime-style card with a slanted "NOW PLAYING ♪" tag, the song, small controls and the lyric being
+sung. Press `N` or the record button in the player bar to show or hide it.
+
+- **Animation**: spinning vinyl record, dancing bars, the album cover, or **your own GIF / animated
+  WebP**, with drifting **sakura petals, sparkles or music notes**
+- **No window bar**: drag it anywhere to move it, drag its edges to resize it, and right-click it (or
+  use the buttons that show when you point at it) for quick options
+- **Pop out** puts it on your desktop, where it can stay above other windows. On the DirectX 12
+  renderer it's see-through there; if it was docked when Finale started, that takes a restart.
+- **Opacity** fades the whole display (20 to 100 %, also Ctrl + mouse wheel over it), and **Card** sets
+  how solid the card behind the animation is: at 0 % only the animation, the song and the controls float
+- **Smoothness**: 30 fps (default, easiest on the graphics card), 60 fps or your screen's full rate
+
 ## Make it yours (Settings)
+
+![Sound output and Lyrics in Settings](docs/settings.png)
 
 Open **Settings** in the sidebar.
 
@@ -125,16 +210,11 @@ Open **Settings** in the sidebar.
   shade is mixed from those, so it stays readable.
 - **Background picture**: any PNG, JPEG, WebP or GIF behind the whole app, with a strength slider
   (how much of it shows through).
-- **Now playing display**: an anime-style card with a slanted "NOW PLAYING ♪" tag, an animation
-  (spinning vinyl record, dancing bars, the album cover, or **your own GIF / animated WebP**), drifting
-  **sakura petals, sparkles or music notes**, the song and small controls. It has **no window bar**:
-  drag it anywhere to move it, drag its edges to resize it, and right-click it (or use the buttons
-  that show when you point at it) for quick options. **Opacity** fades the whole display (20 to
-  100 %, also Ctrl + mouse wheel over it), and **Card** sets how solid the card behind the animation
-  is: at 0 % only the animation, the song and the controls float. **Pop out** puts it on your desktop
-  (see-through there on the DirectX 12 renderer), and it can stay above other windows. Press `N` or
-  the record button in the player bar to show or hide it. **Smoothness** sets its animation speed:
-  30 fps (default, easiest on the graphics card), 60 fps or your screen's full rate.
+- **Now playing**: everything about the [Now playing display](#now-playing-display).
+- **Sound output**: choose which device plays, or "System default", which follows Windows when the
+  default changes (for example when headphones are plugged in). The speaker button in the player bar
+  has the same list.
+- **Lyrics**: the online search and the karaoke line on the Now playing display.
 - **Interface size** (75 to 150 %), **sleep timer** (15 to 90 minutes, or end of song),
   **start page** and **pick up where you left off**.
 
@@ -152,9 +232,14 @@ Open **Settings** in the sidebar.
 | `S` / `R` | Shuffle / repeat |
 | `L` | Like the playing song |
 | `Q` | Show / hide the queue |
+| `Y` | Show / hide the lyrics |
 | `N` | Show / hide the Now playing display |
 | `Ctrl+F` | Search |
 | `Ctrl+V` | Paste a link to download it |
+| `Ctrl+A` | Select every song in the list you last clicked in |
+| `Ctrl+click` / `Shift+click` | Select one more song / a range |
+| `Delete` | Take the selected songs out of a playlist or the queue |
+| `Esc` | Clear the selection |
 
 ## Saved settings
 
@@ -165,7 +250,8 @@ background pictures in `backgrounds\` and your Now playing GIFs in `animations\`
 originals can move).
 The download folder, format and the list of songs you downloaded (to spot ones you already have)
 are kept in `state.json` too.
-The tag cache lives in `%LOCALAPPDATA%\Finale` (`library.json` and `covers\`); it is safe to delete.
+The tag cache lives in `%LOCALAPPDATA%\Finale` (`library.json` and `covers\`), with the lyrics found
+online in `lyrics\`; both are safe to delete.
 The download tools are in `%LOCALAPPDATA%\Finale\tools` (delete the folder to remove them).
 To try things without touching your setup, set `FINALE_HOME` to another folder: settings and the
 tag cache (and the download tools) are kept there instead.
@@ -180,8 +266,9 @@ tag cache (and the download tools) are kept there instead.
 | `src/audio.rs` | **Audio backend** (`rodio`): load, play/pause, seek, volume, track end. Tests play real files |
 | `src/player.rs` | Queue, shuffle, repeat, position (the state machine) + tests |
 | `src/scan.rs` | **Library scanner**: add-files/folder dialogs, tag + cover-art reading, background thread |
-| `src/data.rs` | Library model (tracks, albums), merging scanned music, demo library |
-| `src/state.rs` | Saved settings (folders, likes, playlists, edits, removed songs, volume, device) |
+| `src/data.rs` | Library model (tracks, albums, artists), splitting artist credits, merging scanned music, demo library |
+| `src/state.rs` | Saved settings (folders, likes, playlists, edits, removed songs, volume, device, downloads, lyrics) |
+| `src/lyrics.rs` | **Lyrics**: `.lrc` files, tags and LRCLIB, reading LRC timings, karaoke progress |
 | `src/media.rs` | Media keys and the system "now playing" overlay (`souvlaki`) |
 | `src/art.rs` | Procedural cover art (used when a song has no picture) |
 | `src/theme.rs` | Theme presets, palette mixing and egui styling |
@@ -189,9 +276,9 @@ tag cache (and the download tools) are kept there instead.
 | `src/logging.rs` | Debug-build log (console + `finale-debug.log`); compiled out of release builds |
 | `src/app/watch.rs` | Debug builds: notices what changed each frame (page, song, playback, settings) and logs it |
 | `src/winfix.rs` | Windows only: lets the see-through pop-out window show the desktop |
-| `src/download/` | **Download from link**: running yt-dlp (look-up, progress, errors), the download queue, song naming, square covers and tags, fetching the tools |
+| `src/download/` | **Download from link**: running yt-dlp (look-up, progress, errors), the download queue with retries, song and artist naming, square covers and tags, fetching the tools |
 | `src/app/downloads.rs` | Downloads list, "already have it?" check, adding finished songs to the library and playlists |
-| `src/ui/` | Sidebar, player bar, home, library/search, album page, track table, widgets, download window and Downloads page |
+| `src/ui/` | Sidebar, player bar, pages (home, library, search, album, queue, lyrics, downloads, settings), the song list with selecting and dragging, Now playing display, dialogs |
 | `assets/` | App icon: `finale.ico` (built into finale.exe), `icon.png` (window and taskbar), `finale.rc` |
 | `build.rs` | Builds the icon into finale.exe on Windows (`embed-resource`) |
 | `installer/` | **The installer** (`finale-setup`): setup window, shortcuts, installed-apps entry, uninstaller; Finale is packed inside by its `build.rs` |
@@ -202,8 +289,9 @@ app uses (no sound card needed), and read tags and cover art from generated file
 
 ## If the window doesn't appear
 
-The app picks its graphics renderer automatically (see above); if one fails at startup it
-restarts itself on the next.
+The app picks its graphics renderer by itself. On Windows it tries DirectX 12, then OpenGL, then
+Vulkan; if one fails at startup it restarts itself on the next. On a PC with two graphics cards it
+uses the one that drives your main screen.
 
 To choose yourself (PowerShell):
 
@@ -218,9 +306,9 @@ without `--release`) and saved to `%TEMP%\finale-error.log`.
 
 ## If you hear nothing
 
-- The app plays through your system's **default output device**. Check it in Windows sound settings.
-- Click the speaker button in the player bar to choose a device. With "System default" chosen the
-  app moves to the new default within a few seconds when it changes.
+- Unless you chose a device, Finale plays through your system's **default output device**. Check it in
+  Windows sound settings. When the default changes, Finale follows within a few seconds.
+- Choose a device in **Settings › Sound output** or with the speaker button in the player bar.
 - If no output device can be opened, you'll see a message at startup and songs won't play.
 - A song that can't be decoded shows an error message and the app moves on to the next one.
 
@@ -240,5 +328,5 @@ without `--release`) and saved to `%TEMP%\finale-error.log`.
   the details. Panics are written to the log too. Release builds log nothing (it's compiled out).
 - **Make a release:** `cargo build --release`, then `cargo build --release -p finale-setup`. The
   installer packs `target/release/finale.exe` (or the file named by `FINALE_EXE`), so build the app first.
-- Set `FINALE_VIEW=album|library|search|liked|playlist` to start on a given page.
+- Set `FINALE_VIEW=album|library|search|liked|queue|playlist` to start on a given page.
 - `FINALE_PLAY=1` starts playing (demo songs only); `FINALE_SEARCH=night` opens search with a query.

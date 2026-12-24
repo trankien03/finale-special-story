@@ -672,6 +672,7 @@ mod tests {
             ("Song Title (feat. B & C)", "A", "A, B, C", "Song Title"),
             ("A - Song (with B) (prod. Z)", "A", "A, B", "Song"),
             ("A - Song featuring B, C", "A", "A, B, C", "Song"),
+            ("Dance With the Dead - Riot (with B)", "Dance With the Dead", "Dance With the Dead, B", "Riot"),
         ];
         for (title, channel, artist, song) in cases {
             let m = meta(title, channel);

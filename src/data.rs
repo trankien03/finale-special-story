@@ -187,10 +187,11 @@ const ALBUMS: &[AlbumRow] = &[
 
 /// The separate singers in an artist credit: "A, B", "A feat. B", "A × B",
 /// "A; B", "A / B" and "A、B" all name two. Names are trimmed and kept in
-/// order without repeats. ("&" is left alone: bands like "Simon & Garfunkel".)
+/// order without repeats. "&" and "with" are left alone: they're part of band
+/// names like "Simon & Garfunkel" and "Dance With the Dead".
 pub fn split_artists(credit: &str) -> Vec<String> {
-    const SEPARATORS: [&str; 11] =
-        [",", "，", "、", ";", " / ", " feat. ", " feat ", " ft. ", " featuring ", " × ", " with "];
+    const SEPARATORS: [&str; 10] =
+        [",", "，", "、", ";", " / ", " feat. ", " feat ", " ft. ", " featuring ", " × "];
     let mut parts = vec![credit.to_owned()];
     for sep in SEPARATORS {
         parts = parts
@@ -759,6 +760,7 @@ mod tests {
         assert_eq!(split_artists("A FT. B × C、D / E"), ["A", "B", "C", "D", "E"]);
         assert_eq!(split_artists("AC/DC"), ["AC/DC"]);
         assert_eq!(split_artists("Earth Wind & Fire"), ["Earth Wind & Fire"]);
+        assert_eq!(split_artists("Dance With the Dead, Ann"), ["Dance With the Dead", "Ann"]);
         assert_eq!(split_artists("  "), [""]);
     }
 

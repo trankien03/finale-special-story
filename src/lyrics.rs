@@ -3,9 +3,10 @@
 //! Time-synced lyrics (LRC) drive the karaoke display: the line being sung
 //! fills in as it goes, word by word when the file has word timings.
 //!
-//! Online lookups send only the song's title, artist and length, happen only
-//! while lyrics are on screen, can be turned off in Settings, and are kept
-//! in the cache folder so each song is looked up once.
+//! Online lookups send only the song's title and first artist (its length is
+//! compared here, to pick the right version), happen only while lyrics are
+//! on screen, can be turned off in Settings, and are kept in the cache
+//! folder so each song is looked up once.
 
 use std::path::{Path, PathBuf};
 

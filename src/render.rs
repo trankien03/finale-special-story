@@ -199,7 +199,8 @@ pub fn native_options(renderer: Renderer, see_through: bool) -> eframe::NativeOp
                 if renderer == Renderer::Dx12 { Backends::DX12 } else { Backends::VULKAN };
             setup.native_adapter_selector = Some(adapter_selector());
             let transparent_allowed = std::env::var("FINALE_TRANSPARENT").map_or(see_through, |v| v != "0");
-            if renderer == Renderer::Dx12 && !transparent_allowed {
+            // (Not when it's forced off: then a restart changes nothing.)
+            if renderer == Renderer::Dx12 && !transparent_allowed && std::env::var_os("FINALE_TRANSPARENT").is_none() {
                 TRANSPARENT_ON_RESTART.store(true, Ordering::Relaxed);
             }
             if renderer == Renderer::Dx12 && transparent_allowed {
